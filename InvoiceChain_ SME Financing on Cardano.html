@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>InvoiceChain: SME Financing on Cardano</title>
+<style>
+:root{--bg:#eef2f8;--panel:#fff;--ink:#0f1b33;--mut:#5b6b88;--line:#d5deee;--acc:#2f6bff;--ok:#12a36b;--warn:#e08a00;--bad:#d6314a;--code:#f3f6fc;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#070c1f;--panel:#0d1636;--ink:#e6edff;--mut:#8ea0c8;--line:#1d2b5c;--acc:#4d85ff;--code:#09102a}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#070c1f;--panel:#0d1636;--ink:#e6edff;--mut:#8ea0c8;--line:#1d2b5c;--acc:#4d85ff;--code:#09102a}
+*{box-sizing:border-box}html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{position:sticky;top:env(safe-area-inset-top,0px);background:var(--panel);border-bottom:1px solid var(--line);z-index:5}
+.brand{padding:10px 14px;font-weight:700}.brand span{color:var(--acc)}
+nav{display:flex;gap:6px;overflow-x:auto;padding:0 10px 10px}
+nav a{white-space:nowrap;padding:6px 12px;border-radius:999px;border:1px solid var(--line);color:var(--mut);text-decoration:none;font-size:13px}
+nav a.on{background:var(--acc);border-color:var(--acc);color:#fff}
+main{padding:14px;max-width:960px;margin:auto}
+h2{margin:6px 0 10px;font-size:20px}h3{margin:16px 0 6px;font-size:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
+.kpi b{display:block;font-size:22px}.kpi small,.mut{color:var(--mut)}
+.tag{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12px;border:1px solid var(--line)}
+.Draft{color:var(--mut)}.Minted{color:var(--acc)}.Funded{color:var(--warn)}.Repaid{color:var(--ok)}
+button{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:7px 12px;font-size:13px;cursor:pointer}
+button.g{background:transparent;color:var(--acc);border:1px solid var(--acc)}
+input,select{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px;width:100%;margin:3px 0 8px;font-size:14px}
+.row{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:9px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.row:first-child{border-top:0}
+.bar{height:10px;border-radius:6px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%;background:var(--acc)}
+.sc{overflow-x:auto}pre{background:var(--code);border:1px solid var(--line);border-radius:10px;padding:12px;overflow-x:auto;font-size:12px;line-height:1.5;margin:0}
+code{font-family:ui-monospace,Menlo,monospace}
+.hash{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--mut)}
+svg text{fill:var(--ink);font:12px system-ui}svg .b{fill:var(--panel);stroke:var(--line)}svg .a{stroke:var(--acc);fill:none;stroke-width:1.6}
+ol,ul{padding-left:20px;margin:6px 0}
+</style></head><body>
+<header><div class="brand">Invoice<span>Chain</span> · Cardano + Midnight</div>
+<nav id="nav"></nav></header>
+<main id="app"></main>
+<script>
+const pages=[["dashboard","Dashboard"],["invoices","SME Portal"],["investor","Investor"],["chain","Chain Ledger"],["architecture","Architecture"],["contract","Smart Contract"],["docs","Documentation"]];
+let inv=[
+{id:"INV-001",sme:"Ceylon Tea Exports",buyer:"Hamburg Tea GmbH",amt:12000,due:60,risk:22,st:"Funded"},
+{id:"INV-002",sme:"Lanka Spice Co",buyer:"Dubai Foods LLC",amt:8500,due:45,risk:41,st:"Minted"},
+{id:"INV-003",sme:"Galle Textiles",buyer:"UK Retail Ltd",amt:15000,due:90,risk:67,st:"Repaid"}];
+let ledger=[];const hx=()=>"0x"+Array.from({length:10},()=>Math.floor(Math.random()*16).toString(16)).join("")+"…";
+const log=(e,id)=>ledger.unshift({t:new Date().toLocaleTimeString(),e,id,h:hx()});
+log("Invoice token minted","INV-002");log("Escrow funded","INV-001");log("Repayment released","INV-003");
+const fee=i=>+(2+i.risk/12).toFixed(1), pay=i=>Math.round(i.amt*(1-fee(i)/100));
+const money=n=>"$"+n.toLocaleString();
+// AI risk heuristic: demo only, a real model would be served by the backend
+function aiScore(amt,days,dup){let s=15+days/3+(amt>10000?10:0);if(dup)s=99;return Math.min(99,Math.round(s))}
+function step(id){const i=inv.find(x=>x.id==id);
+ if(i.st=="Draft"){i.st="Minted";log("Invoice token minted",id)}
+ else if(i.st=="Minted"){i.st="Funded";log("Escrow funded at "+fee(i)+"% discount",id)}
+ else if(i.st=="Funded"){i.st="Repaid";log("Buyer paid, repayment released",id)}
+ render()}
+function add(){const f=n=>document.getElementById(n).value;
+ const id="INV-"+String(inv.length+1).padStart(3,"0"),amt=+f("a")||0,d=+f("d")||30;
+ const dup=inv.some(x=>x.buyer==f("b")&&x.amt==amt);
+ inv.push({id,sme:f("s")||"New SME",buyer:f("b")||"Buyer",amt,due:d,risk:aiScore(amt,d,dup),st:"Draft"});
+ log(dup?"AI flagged possible duplicate":"AI risk score computed",id);render()}
+const btn=i=>i.st=="Repaid"?'<span class="tag Repaid">Settled</span>':`<button onclick="step('${i.id}')">${{Draft:"Mint token",Minted:"Fund",Funded:"Confirm payment"}[i.st]}</button>`;
+const rowI=i=>`<div class="row"><div><b>${i.id}</b> · ${i.sme}<br><small class="mut">${i.buyer} · ${money(i.amt)} · ${i.due}d · AI risk ${i.risk}${i.risk>90?" ⚠ fraud":""}</small></div><div><span class="tag ${i.st}">${i.st}</span> ${btn(i)}</div></div>`;
+const V={
+dashboard(){const t=inv.reduce((a,i)=>a+(i.st=="Funded"||i.st=="Repaid"?i.amt:0),0),sts=["Draft","Minted","Funded","Repaid"];
+ return `<h2>Command Center</h2><div class="grid">
+ <div class="card kpi"><small>Total financed</small><b>${money(t)}</b></div>
+ <div class="card kpi"><small>Invoices</small><b>${inv.length}</b></div>
+ <div class="card kpi"><small>Avg AI risk</small><b>${Math.round(inv.reduce((a,i)=>a+i.risk,0)/inv.length)}</b></div>
+ <div class="card kpi"><small>Chain events</small><b>${ledger.length}</b></div></div>
+ <div class="card"><h3>Pipeline</h3>${sts.map(s=>{const n=inv.filter(i=>i.st==s).length;return `<div class="row"><span class="${s}">${s}</span><div style="flex:1;min-width:120px"><div class="bar"><i style="width:${n/inv.length*100}%"></i></div></div><b>${n}</b></div>`}).join("")}</div>
+ <div class="card"><h3>Latest invoices</h3>${inv.slice(-3).map(rowI).join("")}</div>`},
+invoices(){return `<h2>SME Portal</h2><div class="card"><h3>Upload invoice</h3>
+ <input id="s" placeholder="SME name"><input id="b" placeholder="Buyer name"><input id="a" type="number" placeholder="Amount (USD)"><input id="d" type="number" placeholder="Days until due">
+ <button onclick="add()">Submit and run AI check</button> <small class="mut">Same buyer and amount twice triggers the duplicate flag.</small></div>
+ <div class="card">${inv.map(rowI).join("")}</div>`},
+investor(){const o=inv.filter(i=>i.st=="Minted");return `<h2>Investor Marketplace</h2><div class="card">${o.length?o.map(i=>`<div class="row"><div><b>${i.id}</b> · ${i.sme}<br><small class="mut">Pay ${money(pay(i))} now, receive ${money(i.amt)} in ${i.due}d · discount ${fee(i)}% · risk ${i.risk}</small></div><button onclick="step('${i.id}')">Fund</button></div>`).join(""):"<span class='mut'>No open invoices. Mint one in the SME Portal.</span>"}</div>`},
+chain(){return `<h2>Chain Ledger</h2><div class="card">${ledger.map(l=>`<div class="row"><div>${l.e}<br><span class="hash">${l.id} · ${l.h}</span></div><small class="mut">${l.t}</small></div>`).join("")}</div><p class="mut">Demo hashes. In production each row links to a Cardano explorer transaction.</p>`},
+architecture(){return `<h2>Architecture</h2><div class="card sc"><svg viewBox="0 0 640 330" width="640" height="330">
+<defs><marker id="m" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8z" fill="#2f6bff"/></marker></defs>
+<g class="b"><rect class="b" x="10" y="20" width="130" height="44" rx="8"/><rect class="b" x="10" y="140" width="130" height="44" rx="8"/><rect class="b" x="10" y="260" width="130" height="44" rx="8"/>
+<rect class="b" x="255" y="130" width="130" height="64" rx="8"/><rect class="b" x="500" y="20" width="130" height="44" rx="8"/><rect class="b" x="500" y="100" width="130" height="44" rx="8"/><rect class="b" x="500" y="180" width="130" height="44" rx="8"/><rect class="b" x="255" y="260" width="130" height="44" rx="8"/></g>
+<text x="30" y="46">SME web app</text><text x="25" y="166">Investor web app</text><text x="25" y="286">Buyer confirm link</text>
+<text x="290" y="158">Backend API</text><text x="278" y="176">Node + Postgres</text>
+<text x="525" y="46">Cardano L1</text><text x="510" y="126">Midnight (ZK proofs)</text><text x="520" y="206">AI risk service</text><text x="285" y="286">Wallet (Lace)</text>
+<path class="a" marker-end="url(#m)" d="M140 42L255 150"/><path class="a" marker-end="url(#m)" d="M140 162H255"/><path class="a" marker-end="url(#m)" d="M140 282L255 180"/>
+<path class="a" marker-end="url(#m)" d="M385 145L500 44"/><path class="a" marker-end="url(#m)" d="M385 162L500 122"/><path class="a" marker-end="url(#m)" d="M385 180L500 200"/><path class="a" marker-end="url(#m)" d="M320 260V194"/></svg></div>
+ <div class="card"><h3>Page connections</h3><ul><li>SME Portal → Chain Ledger (mint event)</li><li>SME Portal → Investor (Minted invoices listed)</li><li>Investor → Chain Ledger (escrow funded)</li><li>Buyer link → Contract (payment confirmed, repayment released)</li><li>Every action updates Dashboard KPIs</li></ul></div>
+ <div class="card"><h3>Invoice state machine</h3><p>Draft → <span class="Minted">Minted</span> → <span class="Funded">Funded</span> → <span class="Repaid">Repaid</span>. A flagged duplicate stays Draft until reviewed.</p></div>`},
+contract(){return `<h2>Smart Contract (Aiken)</h2><p class="mut">Escrow validator sketch for Cardano. The invoice NFT is locked with the datum; funds release only on the buyer payment path.</p><div class="card"><pre><code>use aiken/transaction.{ScriptContext, Spend}
+use aiken/list
+
+type Datum {
+  sme: ByteArray,        // SME payment key hash
+  investor: ByteArray,   // investor payment key hash
+  face_value: Int,       // lovelace owed to investor
+  deadline: Int,         // POSIX ms
+}
+
+type Action { Repay | Reclaim }
+
+validator {
+  fn invoice_escrow(d: Datum, r: Action, ctx: ScriptContext) -> Bool {
+    let signed = ctx.transaction.extra_signatories
+    when r is {
+      // buyer payment confirmed: investor receives face value
+      Repay -> paid_to(ctx, d.investor) >= d.face_value
+      // deadline passed: investor may reclaim to the reserve pool
+      Reclaim -> list.has(signed, d.investor)
+    }
+  }
+}
+// paid_to sums outputs sent to a key hash (helper omitted)</code></pre></div>`},
+docs(){return `<h2>Documentation</h2>
+<div class="card"><h3>1. Problem</h3><p>Sri Lankan SME exporters wait 60 to 90 days for payment. InvoiceChain turns an invoice into a Cardano token so investors can fund it early at a discount.</p></div>
+<div class="card"><h3>2. Roles</h3><ul><li><b>SME</b>: uploads invoices, receives funds.</li><li><b>Investor</b>: funds invoices, earns the discount.</li><li><b>Buyer</b>: confirms and pays the invoice.</li><li><b>Admin</b>: reviews flagged invoices.</li></ul></div>
+<div class="card"><h3>3. Flow</h3><ol><li>SME submits invoice, AI checks duplicates and scores risk.</li><li>Buyer confirms by link, token is minted on Cardano.</li><li>Investor funds into escrow, SME is paid.</li><li>Buyer pays at due date, contract repays the investor.</li><li>Late payment: reserve pool covers the investor, case is flagged.</li></ol></div>
+<div class="card"><h3>4. Stack</h3><ul><li>Frontend: HTML/React, Lace wallet via CIP-30</li><li>Backend: Node.js, Postgres, REST</li><li>Chain: Aiken validators, Lucid or Mesh for transactions</li><li>Privacy: Midnight proves invoice validity without revealing buyer or price</li><li>AI: gradient-boosted risk model plus duplicate matching on buyer, amount and date</li></ul></div>
+<div class="card"><h3>5. Data model</h3><pre><code>Invoice(id, sme_id, buyer_id, amount, due_date, risk, status, token_policy, tx_hash)
+User(id, role, wallet_addr)
+LedgerEvent(id, invoice_id, type, tx_hash, created_at)</code></pre></div>
+<div class="card"><h3>6. API</h3><pre><code>POST /invoices          create + AI check
+POST /invoices/:id/mint mint token
+POST /invoices/:id/fund build escrow tx
+POST /invoices/:id/pay  buyer confirmation
+GET  /ledger            chain events</code></pre></div>
+<div class="card"><h3>7. Judge Q&amp;A</h3><ul><li><b>Who verifies invoices?</b> Buyer confirmation plus AI checks.</li><li><b>Buyer defaults?</b> Risk-based pricing and a reserve pool funded by a 1% fee.</li></ul></div>
+<div class="card"><h3>8. Roadmap</h3><p>Hackathon: mint, fund, repay on testnet. Next: Midnight proofs, real risk model, legal assignment of receivables.</p></div>`}};
+function render(){const h=(location.hash||"#dashboard").slice(1),k=V[h]?h:"dashboard";
+ document.getElementById("nav").innerHTML=pages.map(p=>`<a href="#${p[0]}" class="${p[0]==k?"on":""}">${p[1]}</a>`).join("");
+ document.getElementById("app").innerHTML=V[k]()}
+addEventListener("hashchange",render);render();
+</script></body></html>
