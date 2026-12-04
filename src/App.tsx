@@ -11,15 +11,18 @@ import {
   Globe2,
   Layers,
   Lock,
+  Moon,
   Pause,
   Play,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Sun,
   Wallet,
 } from "lucide-react";
-import { CameraPreset, ThreeEnvironment } from "./components/ThreeEnvironment";
+import { CalloutScreenPos, CameraPreset, SceneTheme, ThreeEnvironment } from "./components/ThreeEnvironment";
+import { CityMinimap, LiquidityAreaChart, PortfolioDonutChart } from "./components/CockpitWidgets";
 import { CorridorInfo, Invoice, LedgerEvent, Summary } from "./types";
 
 type TabId = "hub" | "sme" | "investor" | "ledger" | "contract";
@@ -43,6 +46,8 @@ export function App() {
   const [selectedId, setSelectedId] = useState<string | null>("INV-001");
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("overview");
   const [autoRotate, setAutoRotate] = useState(true);
+  const [theme, setTheme] = useState<SceneTheme>("dark");
+  const [calloutPos, setCalloutPos] = useState<CalloutScreenPos>({ x: 0, y: 0, visible: false });
   const [panelHidden, setPanelHidden] = useState(false);
   const [pulseCount, setPulseCount] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
@@ -148,20 +153,39 @@ export function App() {
   };
 
   return (
-    <div className="app-shell">
-      {/* Interactive 3D World */}
+    <div className="app-shell" data-theme={theme}>
+      {/* Interactive 3D Smart Cityscape */}
       <ThreeEnvironment
         invoices={invoices}
-        corridors={corridors}
         selectedId={selectedId}
         onSelectInvoice={(id) => {
           setSelectedId(id);
           setPanelHidden(false);
         }}
+        onCalloutMove={setCalloutPos}
         cameraPreset={cameraPreset}
         autoRotate={autoRotate}
         pulseCount={pulseCount}
+        theme={theme}
       />
+
+      {/* 3D Pinned Building Callout Card */}
+      {selectedInvoice && calloutPos.visible && (
+        <div
+          className="building-callout"
+          style={{ left: `${calloutPos.x}px`, top: `${calloutPos.y}px` }}
+          onClick={() => setPanelHidden(false)}
+        >
+          <div className="row-between" style={{ marginBottom: 4 }}>
+            <strong>{selectedInvoice.id}</strong>
+            <span className={`badge badge-${selectedInvoice.status}`}>{selectedInvoice.status}</span>
+          </div>
+          <div style={{ fontWeight: 600 }}>{selectedInvoice.sme}</div>
+          <div style={{ color: "var(--muted)", fontSize: 11, marginTop: 2 }}>
+            {money(selectedInvoice.amountUsd)} · {selectedInvoice.corridor} · Risk {selectedInvoice.risk}/99
+          </div>
+        </div>
+      )}
 
       {/* Top Glass Header */}
       <header className="topbar">
@@ -189,10 +213,20 @@ export function App() {
           ))}
         </nav>
 
-        <button className="wallet-btn" onClick={connectWallet}>
-          <Wallet size={14} />
-          {walletAddr ? walletAddr.slice(0, 16) + "…" : "Connect Lace"}
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <button
+            className="cam-btn"
+            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            title="Switch 3D Cockpit / CityOS Daylight"
+          >
+            {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+            {theme === "dark" ? "CityOS Light" : "Cockpit Dark"}
+          </button>
+          <button className="wallet-btn" onClick={connectWallet}>
+            <Wallet size={14} />
+            {walletAddr ? walletAddr.slice(0, 16) + "…" : "Connect Lace"}
+          </button>
+        </div>
       </header>
 
       {/* Top HUD KPI Strip */}
@@ -236,14 +270,24 @@ export function App() {
         </div>
       </section>
 
+      {/* Bottom-left Minimap */}
+      <CityMinimap
+        invoices={invoices}
+        selectedId={selectedId}
+        onSelect={(id) => {
+          setSelectedId(id);
+          setPanelHidden(false);
+        }}
+      />
+
       {/* Bottom-left 3D Camera Controls */}
       <div className="camera-dock">
         {(
           [
-            ["overview", "Overview"],
-            ["colombo", "Colombo Hub"],
-            ["escrow", "Escrow Core"],
-            ["global", "Global Arcs"],
+            ["overview", "District"],
+            ["colombo", "Towers"],
+            ["escrow", "Vault Core"],
+            ["global", "Aerial"],
           ] as [CameraPreset, string][]
         ).map(([preset, label]) => (
           <button
@@ -299,6 +343,8 @@ export function App() {
             {/* TAB 1: 3D COMMAND & INSPECTOR */}
             {tab === "hub" && (
               <>
+                <LiquidityAreaChart invoices={invoices} />
+                <PortfolioDonutChart invoices={invoices} />
                 {selectedInvoice ? (
                   <div className="glass-card selected">
                     <div className="row-between">
