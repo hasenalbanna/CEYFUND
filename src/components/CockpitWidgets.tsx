@@ -1,6 +1,6 @@
 import React from "react";
 import { Invoice, InvoiceStatus } from "../types";
-import { BUILDING_SLOTS } from "./ThreeEnvironment";
+import { getBuildingSlot } from "./ThreeEnvironment";
 
 const STATUS_HEX: Record<InvoiceStatus, string> = {
   Draft: "#94a3b8",
@@ -33,7 +33,7 @@ export const CityMinimap: React.FC<{
 
         {/* Invoice Towers */}
         {invoices.map((inv, idx) => {
-          const slot = BUILDING_SLOTS[idx % BUILDING_SLOTS.length];
+          const slot = getBuildingSlot(idx);
           const active = inv.id === selectedId;
           const color = STATUS_HEX[inv.status] || "#38bdf8";
           return (

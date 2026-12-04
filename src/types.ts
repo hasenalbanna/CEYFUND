@@ -1,4 +1,10 @@
 export type InvoiceStatus = "Draft" | "Minted" | "Funded" | "Repaid" | "Refunded";
+export type UserRole = "SME" | "Investor" | "Buyer" | "Admin";
+
+export interface AuthUser {
+  role: UserRole;
+  name: string;
+}
 
 export interface AikenDatum {
   buyer: string;
@@ -19,6 +25,7 @@ export interface Invoice {
   riskGrade: string;
   riskFactors: string[];
   duplicate: boolean;
+  adminApproved?: boolean;
   status: InvoiceStatus;
   discountPct: number;
   policyId: string | null;

@@ -45,6 +45,47 @@ export const BUILDING_SLOTS: { x: number; z: number; w: number; d: number; baseH
   { x: 6.8, z: 3.4, w: 1.5, d: 1.4, baseH: 2.9 },
 ];
 
+// Supports unlimited invoices by expanding into outer city grid rings beyond slot 10
+export function getBuildingSlot(idx: number): { x: number; z: number; w: number; d: number; baseH: number } {
+  if (idx < BUILDING_SLOTS.length) return BUILDING_SLOTS[idx];
+  const extra = idx - BUILDING_SLOTS.length;
+  const ring = Math.floor(extra / 12) + 1;
+  const posInRing = extra % 12;
+  const step = 3.2;
+  const radius = 8.2 + ring * 2.8;
+  const angle = (posInRing / 12) * Math.PI * 2;
+  return {
+    x: Math.round((Math.cos(angle) * radius) * 10) / 10,
+    z: Math.round((Math.sin(angle) * radius) * 10) / 10,
+    w: 1.45,
+    d: 1.45,
+    baseH: 2.3 + ((extra * 7) % 15) / 10,
+  };
+}
+
+function disposeObjectTree(group: THREE.Group) {
+  while (group.children.length > 0) {
+    const child = group.children[0];
+    group.remove(child);
+    child.traverse((obj) => {
+      const mesh = obj as THREE.Mesh | THREE.LineSegments;
+      if (mesh.geometry) mesh.geometry.dispose();
+      const mat = mesh.material;
+      if (Array.isArray(mat)) {
+        mat.forEach((m) => {
+          const std = m as THREE.MeshStandardMaterial;
+          if (std.map) std.map.dispose();
+          m.dispose();
+        });
+      } else if (mat) {
+        const std = mat as THREE.MeshStandardMaterial;
+        if (std.map) std.map.dispose();
+        mat.dispose();
+      }
+    });
+  }
+}
+
 const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; target: [number, number, number] }> = {
   overview: { pos: [8.5, 7.2, 9.8], target: [0.5, 1.0, 0] },
   colombo: { pos: [-7.5, 4.2, 8.2], target: [0, 1.4, 0] },
@@ -522,16 +563,14 @@ export const ThreeEnvironment: React.FC<ThreeEnvironmentProps> = ({
     const group = invoiceGroupRef.current;
     if (!group) return;
 
-    while (group.children.length > 0) {
-      group.remove(group.children[0]);
-    }
+    disposeObjectTree(group);
     clickableMeshesRef.current = [];
     selectedTopVecRef.current = null;
 
     const isDark = theme === "dark";
 
     invoices.forEach((inv, idx) => {
-      const slot = BUILDING_SLOTS[idx % BUILDING_SLOTS.length];
+      const slot = getBuildingSlot(idx);
       const color = STATUS_COLORS[inv.status] ?? 0x38bdf8;
       const height = Math.max(1.8, Math.min(5.2, slot.baseH + (inv.amountUsd / 25000) * 1.4));
       const isSelected = inv.id === selectedId;

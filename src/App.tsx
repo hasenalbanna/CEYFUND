@@ -11,6 +11,8 @@ import {
   Globe2,
   Layers,
   Lock,
+  LogIn,
+  LogOut,
   Moon,
   Pause,
   Play,
@@ -19,11 +21,12 @@ import {
   ShieldCheck,
   Sparkles,
   Sun,
+  UserCheck,
   Wallet,
 } from "lucide-react";
 import { CalloutScreenPos, CameraPreset, SceneTheme, ThreeEnvironment } from "./components/ThreeEnvironment";
 import { CityMinimap, LiquidityAreaChart, PortfolioDonutChart } from "./components/CockpitWidgets";
-import { CorridorInfo, Invoice, LedgerEvent, Summary } from "./types";
+import { AuthUser, CorridorInfo, Invoice, LedgerEvent, Summary, UserRole } from "./types";
 
 type TabId = "hub" | "sme" | "investor" | "ledger" | "contract";
 
@@ -53,6 +56,13 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [walletAddr, setWalletAddr] = useState<string | null>(null);
   const [contractFiles, setContractFiles] = useState<{ aikenCode: string; aikenToml: string } | null>(null);
+
+  // Role auth state
+  const [authToken, setAuthToken] = useState<string | null>(() => localStorage.getItem("ceyfund_token"));
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [showLogin, setShowLogin] = useState(false);
+  const [loginRole, setLoginRole] = useState<UserRole>("SME");
+  const [loginName, setLoginName] = useState("Ceylon Tea Exports");
 
   // SME Form state
   const [sme, setSme] = useState("");
@@ -86,7 +96,52 @@ export function App() {
       .then((r) => r.json())
       .then((d) => setContractFiles(d))
       .catch(() => {});
-  }, [fetchAll]);
+    if (authToken) {
+      fetch("/api/auth/me", { headers: { Authorization: `Bearer ${authToken}` } })
+        .then((r) => (r.ok ? r.json() : Promise.reject()))
+        .then((d) => setAuthUser(d.user))
+        .catch(() => {
+          localStorage.removeItem("ceyfund_token");
+          setAuthToken(null);
+          setAuthUser(null);
+        });
+    }
+  }, [fetchAll, authToken]);
+
+  const handleLogin = async (role: UserRole, name: string) => {
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role, name: name.trim() || `${role} User` }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "Login failed");
+        return;
+      }
+      localStorage.setItem("ceyfund_token", data.token);
+      setAuthToken(data.token);
+      setAuthUser(data.user);
+      setShowLogin(false);
+      showToast(`Signed in as ${data.user.role}: ${data.user.name}`);
+    } catch {
+      showToast("Login failed: API unreachable");
+    }
+  };
+
+  const handleLogout = async () => {
+    if (authToken) {
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${authToken}` },
+      }).catch(() => {});
+    }
+    localStorage.removeItem("ceyfund_token");
+    setAuthToken(null);
+    setAuthUser(null);
+    showToast("Signed out");
+  };
 
   const selectedInvoice = useMemo(
     () => invoices.find((i) => i.id === selectedId) || invoices[0] || null,
@@ -110,11 +165,19 @@ export function App() {
   };
 
   const triggerAction = async (url: string, body?: object, successMsg?: string) => {
+    if (!authToken) {
+      setShowLogin(true);
+      showToast("Please sign in with a role first");
+      return;
+    }
     setBusy(true);
     try {
       const res = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
         body: body ? JSON.stringify(body) : undefined,
       });
       const data = await res.json();
@@ -124,7 +187,7 @@ export function App() {
         setPulseCount((c) => c + 1);
         await fetchAll();
         if (data.invoice?.id) setSelectedId(data.invoice.id);
-        showToast(successMsg || data.event?.summary || "Transaction confirmed on Cardano Preprod");
+        showToast(successMsg || data.event?.summary || "Action confirmed");
       }
     } catch {
       showToast("Network error contacting CeyFund API");
@@ -214,6 +277,17 @@ export function App() {
         </nav>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {authUser ? (
+            <button className="role-pill" onClick={() => setShowLogin(true)} title="Switch Role">
+              <UserCheck size={14} />
+              {authUser.role}
+            </button>
+          ) : (
+            <button className="role-pill" onClick={() => setShowLogin(true)}>
+              <LogIn size={14} />
+              Role Login
+            </button>
+          )}
           <button
             className="cam-btn"
             onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
@@ -224,7 +298,8 @@ export function App() {
           </button>
           <button className="wallet-btn" onClick={connectWallet}>
             <Wallet size={14} />
-            {walletAddr ? walletAddr.slice(0, 16) + "…" : "Connect Lace"}
+            {walletAddr ? walletAddr.slice(0, 14) + "…" : "Connect Lace"}
+            <span className="demo-tag">Demo</span>
           </button>
         </div>
       </header>
@@ -249,10 +324,10 @@ export function App() {
         </div>
         <div className="kpi-card">
           <span className="kpi-label">
-            <ShieldCheck size={12} /> Avg AI Risk
+            <ShieldCheck size={12} /> Avg AI Risk <span className="demo-tag">Demo</span>
           </span>
           <span className="kpi-val">{summary ? `${summary.avgRisk}/99` : "—"}</span>
-          <span className="kpi-sub">Duplicate + tenor model</span>
+          <span className="kpi-sub">Rule-based heuristic</span>
         </div>
         <div className="kpi-card">
           <span className="kpi-label">
@@ -332,10 +407,17 @@ export function App() {
               <Sparkles size={16} color="#38bdf8" />
               {TABS.find((t) => t.id === tab)?.label}
             </div>
-            <div style={{ display: "flex", gap: 6 }}>
-              <button className="btn btn-ghost" onClick={handleReset} title="Reset demo state">
-                <RefreshCw size={13} /> Reset
-              </button>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              {authUser?.role === "Admin" && (
+                <button className="btn btn-ghost" onClick={handleReset} title="Admin: Reset demo state">
+                  <RefreshCw size={13} /> Reset
+                </button>
+              )}
+              {authUser && (
+                <button className="btn btn-ghost" onClick={handleLogout} title="Sign out">
+                  <LogOut size={13} />
+                </button>
+              )}
             </div>
           </div>
 
@@ -385,33 +467,56 @@ export function App() {
                     </div>
 
                     <div style={{ marginTop: 10, fontSize: 11.5, color: "var(--muted)" }}>
-                      Midnight ZK Proof: <span className="mono">{selectedInvoice.zkProof.slice(0, 22)}…</span>
+                      ZK Commitment <span className="demo-tag">Demo</span>:{" "}
+                      <span className="mono">{selectedInvoice.zkProof.slice(0, 22)}…</span>
                     </div>
 
+                    {(selectedInvoice.duplicate || selectedInvoice.risk >= 90) && !selectedInvoice.adminApproved && (
+                      <div style={{ marginTop: 8, fontSize: 11.5, color: "var(--danger)", display: "flex", gap: 5, alignItems: "center" }}>
+                        <ShieldAlert size={14} /> Flagged for fraud/duplicate review — Admin approval required before minting.
+                      </div>
+                    )}
+
                     <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
-                      {selectedInvoice.status === "Draft" && (
+                      {selectedInvoice.status === "Draft" &&
+                        (selectedInvoice.duplicate || selectedInvoice.risk >= 90) &&
+                        !selectedInvoice.adminApproved &&
+                        authUser?.role === "Admin" && (
+                          <button
+                            className="btn btn-emerald"
+                            disabled={busy}
+                            onClick={() => triggerAction(`/api/invoices/${selectedInvoice.id}/approve`)}
+                          >
+                            <ShieldCheck size={14} /> Approve Flagged Invoice
+                          </button>
+                        )}
+                      {selectedInvoice.status === "Draft" && authUser?.role === "SME" && (
                         <button
                           className="btn btn-primary"
-                          disabled={busy}
+                          disabled={
+                            busy ||
+                            ((selectedInvoice.duplicate || selectedInvoice.risk >= 90) &&
+                              !selectedInvoice.adminApproved)
+                          }
                           onClick={() => triggerAction(`/api/invoices/${selectedInvoice.id}/mint`)}
                         >
-                          Mint Invoice NFT
+                          Mint Invoice NFT <span className="demo-tag">Demo</span>
                         </button>
                       )}
-                      {selectedInvoice.status === "Minted" && (
+                      {selectedInvoice.status === "Minted" && authUser?.role === "Investor" && (
                         <button
                           className="btn btn-gold"
                           disabled={busy}
                           onClick={() =>
                             triggerAction(`/api/invoices/${selectedInvoice.id}/fund`, {
-                              investor: walletAddr || "CardanoInvestor",
+                              investor: walletAddr || authUser.name,
                             })
                           }
                         >
                           Fund Escrow ({money(selectedInvoice.amountUsd * (1 - selectedInvoice.discountPct / 100))})
                         </button>
                       )}
-                      {selectedInvoice.status === "Funded" && (
+                      {selectedInvoice.status === "Funded" && authUser?.role === "Buyer" && (
                         <>
                           <button
                             className="btn btn-emerald"
@@ -423,11 +528,18 @@ export function App() {
                           <button
                             className="btn btn-danger"
                             disabled={busy}
-                            onClick={() => triggerAction(`/api/invoices/${selectedInvoice.id}/refund`)}
+                            onClick={() =>
+                              triggerAction(`/api/invoices/${selectedInvoice.id}/refund`, { buyerSigned: true })
+                            }
                           >
                             Dispute Refund (Aiken C1)
                           </button>
                         </>
+                      )}
+                      {!authUser && (
+                        <button className="btn btn-ghost" onClick={() => setShowLogin(true)}>
+                          <LogIn size={13} /> Sign in as SME / Investor / Buyer / Admin to act
+                        </button>
                       )}
                     </div>
                   </div>
@@ -462,96 +574,119 @@ export function App() {
             {/* TAB 2: SME PORTAL */}
             {tab === "sme" && (
               <>
-                <form className="glass-card" onSubmit={handleSubmitInvoice}>
-                  <div style={{ fontWeight: 600, marginBottom: 10, fontSize: 14 }}>
-                    Submit Export Invoice for AI Risk & Tokenisation
-                  </div>
-                  <div className="form-grid">
-                    <div className="field">
-                      <label>Sri Lankan SME Exporter</label>
-                      <input
-                        placeholder="e.g. Ratnapura Gems Ltd"
-                        value={sme}
-                        onChange={(e) => setSme(e.target.value)}
-                      />
+                {authUser?.role === "SME" ? (
+                  <form className="glass-card" onSubmit={handleSubmitInvoice}>
+                    <div style={{ fontWeight: 600, marginBottom: 10, fontSize: 14 }}>
+                      Submit Export Invoice for AI Risk & Tokenisation <span className="demo-tag">Demo</span>
                     </div>
-                    <div className="field">
-                      <label>International Buyer</label>
-                      <input
-                        placeholder="e.g. Zurich Fine Imports"
-                        value={buyer}
-                        onChange={(e) => setBuyer(e.target.value)}
-                      />
+                    <div className="form-grid">
+                      <div className="field">
+                        <label>Sri Lankan SME Exporter</label>
+                        <input
+                          placeholder="e.g. Ratnapura Gems Ltd"
+                          value={sme}
+                          onChange={(e) => setSme(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label>International Buyer</label>
+                        <input
+                          placeholder="e.g. Zurich Fine Imports"
+                          value={buyer}
+                          onChange={(e) => setBuyer(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label>Trade Corridor (3D Block)</label>
+                        <select value={corridor} onChange={(e) => setCorridor(e.target.value)}>
+                          {Object.keys(corridors).map((c) => (
+                            <option key={c} value={c}>
+                              {corridors[c].label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>Invoice Amount (USD)</label>
+                        <input
+                          type="number"
+                          min={100}
+                          value={amountUsd}
+                          onChange={(e) => setAmountUsd(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label>Payment Tenor (Days)</label>
+                        <input
+                          type="number"
+                          min={7}
+                          max={180}
+                          value={dueDays}
+                          onChange={(e) => setDueDays(e.target.value)}
+                        />
+                      </div>
                     </div>
-                    <div className="field">
-                      <label>Trade Corridor (3D Arc)</label>
-                      <select value={corridor} onChange={(e) => setCorridor(e.target.value)}>
-                        {Object.keys(corridors).map((c) => (
-                          <option key={c} value={c}>
-                            {corridors[c].label}
-                          </option>
-                        ))}
-                      </select>
+                    <div className="row-between" style={{ marginTop: 12 }}>
+                      <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                        Same Buyer + Amount twice triggers AI duplicate flag (requires Admin approval).
+                      </span>
+                      <button type="submit" className="btn btn-primary" disabled={busy}>
+                        Submit & Score Risk
+                      </button>
                     </div>
-                    <div className="field">
-                      <label>Invoice Amount (USD)</label>
-                      <input
-                        type="number"
-                        min={100}
-                        value={amountUsd}
-                        onChange={(e) => setAmountUsd(e.target.value)}
-                      />
-                    </div>
-                    <div className="field">
-                      <label>Payment Tenor (Days)</label>
-                      <input
-                        type="number"
-                        min={7}
-                        max={180}
-                        value={dueDays}
-                        onChange={(e) => setDueDays(e.target.value)}
-                      />
-                    </div>
-                  </div>
-                  <div className="row-between" style={{ marginTop: 12 }}>
-                    <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                      Tip: Submitting the same Buyer + Amount twice triggers AI duplicate fraud detection.
+                  </form>
+                ) : (
+                  <div className="glass-card row-between">
+                    <span style={{ fontSize: 12.5, color: "var(--muted)" }}>
+                      Sign in as <strong>SME</strong> to submit or mint invoices (current: {authUser?.role || "Guest"}).
                     </span>
-                    <button type="submit" className="btn btn-primary" disabled={busy}>
-                      Submit & Score Risk
+                    <button className="btn btn-primary" onClick={() => { setLoginRole("SME"); setShowLogin(true); }}>
+                      Sign in as SME
                     </button>
                   </div>
-                </form>
+                )}
 
-                {invoices.map((inv) => (
-                  <div key={inv.id} className="glass-card">
-                    <div className="row-between">
-                      <div>
-                        <strong>{inv.id}</strong> · {inv.sme} → {inv.buyer}
-                        <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
-                          {money(inv.amountUsd)} · {inv.dueDays}d · AI Risk: {inv.risk}/99 ({inv.riskGrade})
-                        </div>
-                        {inv.duplicate && (
-                          <div style={{ fontSize: 11.5, color: "var(--danger)", marginTop: 4, display: "flex", gap: 4, alignItems: "center" }}>
-                            <ShieldAlert size={13} /> Flagged possible duplicate invoice
+                {invoices.map((inv) => {
+                  const needsAdmin = (inv.duplicate || inv.risk >= 90) && !inv.adminApproved;
+                  return (
+                    <div key={inv.id} className="glass-card">
+                      <div className="row-between">
+                        <div>
+                          <strong>{inv.id}</strong> · {inv.sme} → {inv.buyer}
+                          <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
+                            {money(inv.amountUsd)} · {inv.dueDays}d · AI Risk: {inv.risk}/99 ({inv.riskGrade})
                           </div>
-                        )}
-                      </div>
-                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                        <span className={`badge badge-${inv.status}`}>{inv.status}</span>
-                        {inv.status === "Draft" && (
-                          <button
-                            className="btn btn-primary"
-                            disabled={busy}
-                            onClick={() => triggerAction(`/api/invoices/${inv.id}/mint`)}
-                          >
-                            Mint NFT
-                          </button>
-                        )}
+                          {needsAdmin && (
+                            <div style={{ fontSize: 11.5, color: "var(--danger)", marginTop: 4, display: "flex", gap: 4, alignItems: "center" }}>
+                              <ShieldAlert size={13} /> Flagged — requires Admin approval before minting
+                            </div>
+                          )}
+                        </div>
+                        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                          <span className={`badge badge-${inv.status}`}>{inv.status}</span>
+                          {inv.status === "Draft" && needsAdmin && authUser?.role === "Admin" && (
+                            <button
+                              className="btn btn-emerald"
+                              disabled={busy}
+                              onClick={() => triggerAction(`/api/invoices/${inv.id}/approve`)}
+                            >
+                              Approve
+                            </button>
+                          )}
+                          {inv.status === "Draft" && authUser?.role === "SME" && (
+                            <button
+                              className="btn btn-primary"
+                              disabled={busy || needsAdmin}
+                              onClick={() => triggerAction(`/api/invoices/${inv.id}/mint`)}
+                            >
+                              Mint NFT
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </>
             )}
 
@@ -592,17 +727,29 @@ export function App() {
                               <strong style={{ color: "var(--emerald)" }}>{money(inv.amountUsd)}</strong> (+
                               {money(profit)} yield)
                             </div>
-                            <button
-                              className="btn btn-gold"
-                              disabled={busy}
-                              onClick={() =>
-                                triggerAction(`/api/invoices/${inv.id}/fund`, {
-                                  investor: walletAddr || "CardanoInvestor",
-                                })
-                              }
-                            >
-                              Fund Escrow
-                            </button>
+                            {authUser?.role === "Investor" ? (
+                              <button
+                                className="btn btn-gold"
+                                disabled={busy}
+                                onClick={() =>
+                                  triggerAction(`/api/invoices/${inv.id}/fund`, {
+                                    investor: walletAddr || authUser.name,
+                                  })
+                                }
+                              >
+                                Fund Escrow <span className="demo-tag">Demo</span>
+                              </button>
+                            ) : (
+                              <button
+                                className="btn btn-ghost"
+                                onClick={() => {
+                                  setLoginRole("Investor");
+                                  setShowLogin(true);
+                                }}
+                              >
+                                Sign in as Investor
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -614,6 +761,10 @@ export function App() {
             {/* TAB 4: CHAIN LEDGER */}
             {tab === "ledger" && (
               <>
+                <div className="glass-card row-between" style={{ fontSize: 12 }}>
+                  <span>Simulated Preprod Event Feed</span>
+                  <span className="demo-tag">Demo</span>
+                </div>
                 {ledger.map((evt) => (
                   <div key={evt.id} className="glass-card">
                     <div className="row-between">
@@ -653,6 +804,55 @@ export function App() {
             )}
           </div>
         </aside>
+      )}
+
+      {showLogin && (
+        <div className="modal-backdrop" onClick={() => setShowLogin(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="row-between" style={{ marginBottom: 12 }}>
+              <strong style={{ fontSize: 16 }}>Role-Based Session Login</strong>
+              <span className="demo-tag">Phase 1 Auth</span>
+            </div>
+            <div className="field" style={{ marginBottom: 12 }}>
+              <label>Select Role</label>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
+                {(["SME", "Investor", "Buyer", "Admin"] as UserRole[]).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    className={`btn ${loginRole === r ? "btn-primary" : "btn-ghost"}`}
+                    onClick={() => {
+                      setLoginRole(r);
+                      setLoginName(
+                        r === "SME"
+                          ? "Ceylon Tea Exports"
+                          : r === "Investor"
+                          ? "LankaYield Fund"
+                          : r === "Buyer"
+                          ? "Hamburg Tea GmbH"
+                          : "CeyFund Admin"
+                      );
+                    }}
+                  >
+                    {r}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="field" style={{ marginBottom: 14 }}>
+              <label>Participant Name</label>
+              <input value={loginName} onChange={(e) => setLoginName(e.target.value)} />
+            </div>
+            <div className="row-between">
+              <button type="button" className="btn btn-ghost" onClick={() => setShowLogin(false)}>
+                Cancel
+              </button>
+              <button type="button" className="btn btn-emerald" onClick={() => handleLogin(loginRole, loginName)}>
+                <LogIn size={14} /> Sign In as {loginRole}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {toast && <div className="toast">{toast}</div>}

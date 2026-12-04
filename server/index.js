@@ -271,6 +271,66 @@ app.use(express.json());
 
 let db = loadDb();
 
+// In-memory role session store
+const VALID_ROLES = ["SME", "Investor", "Buyer", "Admin"];
+const sessions = new Map();
+
+function getSessionUser(req) {
+  const auth = req.headers.authorization || "";
+  if (!auth.startsWith("Bearer ")) return null;
+  const token = auth.slice(7).trim();
+  return sessions.get(token) || null;
+}
+
+function requireAuth(req, res, next) {
+  const user = getSessionUser(req);
+  if (!user) {
+    return res.status(401).json({ error: "Authentication required. Please log in with a role." });
+  }
+  req.user = user;
+  next();
+}
+
+function requireRole(...roles) {
+  return (req, res, next) => {
+    if (!req.user || !roles.includes(req.user.role)) {
+      return res.status(403).json({
+        error: `Forbidden: requires ${roles.join(" or ")} role (currently ${req.user?.role || "none"}).`,
+      });
+    }
+    next();
+  };
+}
+
+app.post("/api/auth/login", (req, res) => {
+  const { role, name } = req.body || {};
+  if (!VALID_ROLES.includes(role)) {
+    return res.status(400).json({ error: `Invalid role. Must be one of: ${VALID_ROLES.join(", ")}` });
+  }
+  const token = hexHash("cf_", 48);
+  const user = {
+    role,
+    name: String(name || `${role} User`).trim().slice(0, 48),
+    createdAt: Date.now(),
+  };
+  sessions.set(token, user);
+  res.json({ token, user });
+});
+
+app.post("/api/auth/logout", (req, res) => {
+  const auth = req.headers.authorization || "";
+  if (auth.startsWith("Bearer ")) {
+    sessions.delete(auth.slice(7).trim());
+  }
+  res.json({ ok: true });
+});
+
+app.get("/api/auth/me", (req, res) => {
+  const user = getSessionUser(req);
+  if (!user) return res.status(401).json({ error: "Not authenticated" });
+  res.json({ user });
+});
+
 function recordEvent(invoiceId, type, summary, redeemer = null) {
   db.blockHeight += Math.floor(Math.random() * 4) + 1;
   const evt = {
@@ -323,7 +383,7 @@ app.get("/api/invoices", (_req, res) => {
   });
 });
 
-app.post("/api/invoices", (req, res) => {
+app.post("/api/invoices", requireAuth, requireRole("SME"), (req, res) => {
   const { sme, buyer, corridor = "Hamburg", amountUsd, dueDays = 60 } = req.body || {};
   if (!sme || !buyer || !amountUsd || Number(amountUsd) <= 0) {
     return res.status(400).json({ error: "sme, buyer, and positive amountUsd are required." });
@@ -341,6 +401,7 @@ app.post("/api/invoices", (req, res) => {
     existingInvoices: db.invoices,
   });
 
+  const isFlagged = ai.duplicate || ai.score >= 90;
   const invoice = {
     id,
     sme: String(sme).trim(),
@@ -352,6 +413,7 @@ app.post("/api/invoices", (req, res) => {
     riskGrade: ai.grade,
     riskFactors: ai.factors,
     duplicate: ai.duplicate,
+    adminApproved: !isFlagged,
     status: "Draft",
     discountPct: discountRate(ai.score),
     policyId: null,
@@ -375,17 +437,37 @@ app.post("/api/invoices", (req, res) => {
   res.status(201).json({ invoice, event, summary: getSummary(db) });
 });
 
-app.post("/api/invoices/:id/mint", (req, res) => {
+app.post("/api/invoices/:id/approve", requireAuth, requireRole("Admin"), (req, res) => {
+  const inv = db.invoices.find((i) => i.id === req.params.id);
+  if (!inv) return res.status(404).json({ error: "Invoice not found" });
+  if (inv.status !== "Draft") {
+    return res.status(400).json({ error: `Only Draft invoices can be approved (current: ${inv.status})` });
+  }
+  inv.adminApproved = true;
+  const event = recordEvent(
+    inv.id,
+    "AdminApproved",
+    `Admin (${req.user.name}) cleared flagged invoice for minting`
+  );
+  saveDb(db);
+  res.json({ invoice: inv, event, summary: getSummary(db) });
+});
+
+app.post("/api/invoices/:id/mint", requireAuth, requireRole("SME"), (req, res) => {
   const inv = db.invoices.find((i) => i.id === req.params.id);
   if (!inv) return res.status(404).json({ error: "Invoice not found" });
   if (inv.status !== "Draft") {
     return res.status(400).json({ error: `Cannot mint invoice in status ${inv.status}` });
   }
+  if ((inv.duplicate || inv.risk >= 90) && !inv.adminApproved) {
+    return res.status(403).json({
+      error: "Invoice is fraud-flagged (duplicate or risk >= 90) and requires explicit Admin approval before minting.",
+    });
+  }
 
   inv.status = "Minted";
   inv.policyId = hexHash("", 56);
   inv.zkProof = hexHash("zkp_", 32);
-  inv.duplicate = false;
   inv.datum = buildAikenDatum(inv);
 
   const event = recordEvent(
@@ -398,14 +480,14 @@ app.post("/api/invoices/:id/mint", (req, res) => {
   res.json({ invoice: inv, event, summary: getSummary(db) });
 });
 
-app.post("/api/invoices/:id/fund", (req, res) => {
+app.post("/api/invoices/:id/fund", requireAuth, requireRole("Investor"), (req, res) => {
   const inv = db.invoices.find((i) => i.id === req.params.id);
   if (!inv) return res.status(404).json({ error: "Invoice not found" });
   if (inv.status !== "Minted") {
     return res.status(400).json({ error: `Cannot fund invoice in status ${inv.status}` });
   }
 
-  const investorName = req.body?.investor || "ConnectedLaceInvestor";
+  const investorName = req.body?.investor || req.user.name || "ConnectedLaceInvestor";
   const reserveFee = Number((inv.amountUsd * 0.01).toFixed(2));
   db.reservePoolUsd += reserveFee;
 
@@ -424,7 +506,7 @@ app.post("/api/invoices/:id/fund", (req, res) => {
   res.json({ invoice: inv, event, summary: getSummary(db) });
 });
 
-app.post("/api/invoices/:id/pay", (req, res) => {
+app.post("/api/invoices/:id/pay", requireAuth, requireRole("Buyer"), (req, res) => {
   const inv = db.invoices.find((i) => i.id === req.params.id);
   if (!inv) return res.status(404).json({ error: "Invoice not found" });
   if (inv.status !== "Funded") {
@@ -443,11 +525,28 @@ app.post("/api/invoices/:id/pay", (req, res) => {
   res.json({ invoice: inv, event, summary: getSummary(db) });
 });
 
-app.post("/api/invoices/:id/refund", (req, res) => {
+app.post("/api/invoices/:id/refund", requireAuth, requireRole("Buyer"), (req, res) => {
   const inv = db.invoices.find((i) => i.id === req.params.id);
   if (!inv) return res.status(404).json({ error: "Invoice not found" });
   if (inv.status !== "Funded") {
     return res.status(400).json({ error: `Refund only applies to Funded escrow` });
+  }
+
+  // Enforce Aiken invoice_escrow.ak refund_ok(d, signers, valid_from):
+  // 1) Buyer signature must be present
+  const buyerSigned = req.body?.buyerSigned === true || req.user.role === "Buyer";
+  if (!buyerSigned) {
+    return res.status(403).json({ error: "Refund blocked: buyer signature is required." });
+  }
+
+  // 2) valid_from > d.deadline + dispute_window (30 days)
+  const unlockAt = inv.datum.deadline + inv.datum.dispute_window_ms;
+  const now = Date.now();
+  if (now <= unlockAt) {
+    const remainingDays = Math.ceil((unlockAt - now) / 86_400_000);
+    return res.status(400).json({
+      error: `Refund blocked by Aiken dispute window: unlocks in ${remainingDays} day(s) (after ${new Date(unlockAt).toLocaleDateString()}).`,
+    });
   }
 
   inv.status = "Refunded";
@@ -472,7 +571,7 @@ app.get("/api/contract", (_req, res) => {
   }
 });
 
-app.post("/api/reset", (_req, res) => {
+app.post("/api/reset", requireAuth, requireRole("Admin"), (_req, res) => {
   db = createSeedDb();
   saveDb(db);
   res.json({ ok: true, summary: getSummary(db), invoices: db.invoices, ledger: db.ledger });
