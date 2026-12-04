@@ -474,7 +474,36 @@ app.post("/api/invoices/:id/approve", requireAuth, requireRole("Admin"), (req, r
   res.json({ invoice: inv, event, summary: getSummary(db) });
 });
 
-app.post("/api/invoices/:id/mint", requireAuth, requireRole("SME"), (req, res) => {
+async function verifyOnChainTx(txHash) {
+  if (!blockfrost) {
+    return {
+      ok: false,
+      status: 503,
+      error: "BLOCKFROST_API_KEY is not configured; cannot verify on-chain transaction.",
+    };
+  }
+  if (!txHash || typeof txHash !== "string" || txHash.length < 32) {
+    return { ok: false, status: 400, error: "Valid Cardano Preprod txHash is required." };
+  }
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const txInfo = await blockfrost.fetchTxInfo(txHash);
+      if (txInfo && txInfo.hash) {
+        return { ok: true, txInfo };
+      }
+    } catch {
+      // Wait briefly if Blockfrost hasn't indexed the tx yet
+    }
+    if (attempt < 3) await new Promise((r) => setTimeout(r, 2500));
+  }
+  return {
+    ok: false,
+    status: 400,
+    error: `Transaction ${txHash} was not found/confirmed on Cardano ${NETWORK} via Blockfrost.`,
+  };
+}
+
+app.post("/api/invoices/:id/mint", requireAuth, requireRole("SME"), async (req, res) => {
   const inv = db.invoices.find((i) => i.id === req.params.id);
   if (!inv) return res.status(404).json({ error: "Invoice not found" });
   if (inv.status !== "Draft") {
@@ -486,6 +515,12 @@ app.post("/api/invoices/:id/mint", requireAuth, requireRole("SME"), (req, res) =
     });
   }
 
+  const isOnChain = Boolean(req.body?.onChain);
+  if (isOnChain) {
+    const check = await verifyOnChainTx(req.body?.txHash);
+    if (!check.ok) return res.status(check.status).json({ error: check.error });
+  }
+
   inv.status = "Minted";
   inv.policyId = req.body?.policyId || hexHash("", 56);
   inv.unit = req.body?.unit || null;
@@ -495,7 +530,6 @@ app.post("/api/invoices/:id/mint", requireAuth, requireRole("SME"), (req, res) =
   inv.zkProof = hexHash("zkp_", 32);
   inv.datum = buildAikenDatum(inv);
 
-  const isOnChain = Boolean(req.body?.onChain && req.body?.txHash);
   const event = recordEvent(
     inv.id,
     "TokenMinted",
@@ -529,11 +563,17 @@ app.post("/api/invoices/:id/fund-offer", requireAuth, requireRole("Investor"), (
   res.json({ invoice: inv });
 });
 
-app.post("/api/invoices/:id/fund", requireAuth, requireRole("Investor", "SME"), (req, res) => {
+app.post("/api/invoices/:id/fund", requireAuth, requireRole("Investor", "SME"), async (req, res) => {
   const inv = db.invoices.find((i) => i.id === req.params.id);
   if (!inv) return res.status(404).json({ error: "Invoice not found" });
   if (inv.status !== "Minted") {
     return res.status(400).json({ error: `Cannot fund invoice in status ${inv.status}` });
+  }
+
+  const isOnChain = Boolean(req.body?.onChain);
+  if (isOnChain) {
+    const check = await verifyOnChainTx(req.body?.txHash);
+    if (!check.ok) return res.status(check.status).json({ error: check.error });
   }
 
   const investorName = req.body?.investor || req.user.name || "ConnectedLaceInvestor";
@@ -547,7 +587,6 @@ app.post("/api/invoices/:id/fund", requireAuth, requireRole("Investor", "SME"), 
   inv.pendingFundTx = null;
   inv.datum = buildAikenDatum(inv);
 
-  const isOnChain = Boolean(req.body?.onChain && req.body?.txHash);
   const advanceUsd = Math.round(inv.amountUsd * (1 - inv.discountPct / 100));
   const event = recordEvent(
     inv.id,
@@ -565,14 +604,15 @@ app.post("/api/invoices/:id/fund", requireAuth, requireRole("Investor", "SME"), 
 });
 
 // Real Preprod Repay Step A: Buyer locks face_value at Aiken script address with inline Datum
-app.post("/api/invoices/:id/escrow-lock", requireAuth, requireRole("Buyer"), (req, res) => {
+app.post("/api/invoices/:id/escrow-lock", requireAuth, requireRole("Buyer"), async (req, res) => {
   const inv = db.invoices.find((i) => i.id === req.params.id);
   if (!inv) return res.status(404).json({ error: "Invoice not found" });
   if (inv.status !== "Funded") {
     return res.status(400).json({ error: `Invoice must be Funded before locking repayment at script` });
   }
   const { txHash, buyerPkh } = req.body || {};
-  if (!txHash) return res.status(400).json({ error: "txHash is required" });
+  const check = await verifyOnChainTx(txHash);
+  if (!check.ok) return res.status(check.status).json({ error: check.error });
 
   inv.escrowTxHash = txHash;
   if (buyerPkh) {
@@ -590,16 +630,21 @@ app.post("/api/invoices/:id/escrow-lock", requireAuth, requireRole("Buyer"), (re
   res.json({ invoice: inv, event, summary: getSummary(db) });
 });
 
-app.post("/api/invoices/:id/pay", requireAuth, requireRole("Buyer", "Investor", "Admin"), (req, res) => {
+app.post("/api/invoices/:id/pay", requireAuth, requireRole("Buyer", "Investor", "Admin"), async (req, res) => {
   const inv = db.invoices.find((i) => i.id === req.params.id);
   if (!inv) return res.status(404).json({ error: "Invoice not found" });
   if (inv.status !== "Funded") {
     return res.status(400).json({ error: `Cannot repay invoice in status ${inv.status}` });
   }
 
+  const isOnChain = Boolean(req.body?.onChain);
+  if (isOnChain) {
+    const check = await verifyOnChainTx(req.body?.txHash);
+    if (!check.ok) return res.status(check.status).json({ error: check.error });
+  }
+
   inv.status = "Repaid";
   inv.repayTxHash = req.body?.txHash || null;
-  const isOnChain = Boolean(req.body?.onChain && req.body?.txHash);
   const event = recordEvent(
     inv.id,
     "RepayExecuted",
@@ -615,7 +660,7 @@ app.post("/api/invoices/:id/pay", requireAuth, requireRole("Buyer", "Investor", 
   res.json({ invoice: inv, event, summary: getSummary(db) });
 });
 
-app.post("/api/invoices/:id/refund", requireAuth, requireRole("Buyer"), (req, res) => {
+app.post("/api/invoices/:id/refund", requireAuth, requireRole("Buyer"), async (req, res) => {
   const inv = db.invoices.find((i) => i.id === req.params.id);
   if (!inv) return res.status(404).json({ error: "Invoice not found" });
   if (inv.status !== "Funded") {
@@ -637,9 +682,14 @@ app.post("/api/invoices/:id/refund", requireAuth, requireRole("Buyer"), (req, re
     });
   }
 
+  const isOnChain = Boolean(req.body?.onChain);
+  if (isOnChain) {
+    const check = await verifyOnChainTx(req.body?.txHash);
+    if (!check.ok) return res.status(check.status).json({ error: check.error });
+  }
+
   inv.status = "Refunded";
   inv.refundTxHash = req.body?.txHash || null;
-  const isOnChain = Boolean(req.body?.onChain && req.body?.txHash);
   const event = recordEvent(
     inv.id,
     "RefundExecuted",
