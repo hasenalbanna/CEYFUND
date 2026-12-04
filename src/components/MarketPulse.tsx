@@ -172,6 +172,124 @@ export const MarketPulse: React.FC<MarketPulseProps> = ({ invoices, ledger, isLi
         </span>
       </div>
 
+      {/* Holographic Perspective Market Chart Strip (CSS 3D + SVG, zero Three.js) */}
+      <div
+        className="holo-market-stage"
+        role="img"
+        aria-label={`Holographic market chart: ${invoices.length} invoices, total financed $${totalFinanced.toLocaleString()}, growth ${growthStats.pct}%, latest yield ${latestApy}% APY.`}
+      >
+        <div className="holo-grid-bg" />
+        <svg viewBox="0 0 800 180" preserveAspectRatio="none" className="holo-svg">
+          <defs>
+            <linearGradient id="holoBlueBar" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#60a5fa" stopOpacity="0.95" />
+              <stop offset="100%" stopColor="#1d4ed8" stopOpacity="0.35" />
+            </linearGradient>
+            <linearGradient id="holoRedBar" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#fb7185" stopOpacity="0.95" />
+              <stop offset="100%" stopColor="#dc2626" stopOpacity="0.35" />
+            </linearGradient>
+            <pattern id="greenDotMatrix" width="6" height="6" patternUnits="userSpaceOnUse">
+              <circle cx="3" cy="3" r="1.7" fill="#22c55e" />
+            </pattern>
+            <filter id="holoGlow" x="-30%" y="-30%" width="160%" height="160%">
+              <feGaussianBlur stdDeviation="3" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+            <marker id="holoBlueArrow" markerWidth="10" markerHeight="10" refX="6" refY="5" orient="auto">
+              <path d="M0,1 L9,5 L0,9 Z" fill="#3b82f6" />
+            </marker>
+          </defs>
+
+          {/* 16 Perspective Volume Bars (blue & red/crimson) */}
+          {Array.from({ length: 16 }).map((_, idx) => {
+            const inv = invoices[idx % Math.max(1, invoices.length)];
+            const baseVal = inv ? inv.amountUsd : 10000;
+            const h = 28 + ((baseVal / 25000) * 62 + ((idx * 17) % 34)) * (0.65 + (idx / 16) * 0.45);
+            const barH = Math.min(126, h);
+            const x = 18 + idx * 27;
+            const y = 162 - barH;
+            const isBlue = idx % 3 === 0 || (inv && (inv.status === "Minted" || inv.status === "Repaid"));
+            return (
+              <rect
+                key={idx}
+                x={x}
+                y={y}
+                width="17"
+                height={barH}
+                rx="1.5"
+                fill={isBlue ? "url(#holoBlueBar)" : "url(#holoRedBar)"}
+                className="pulse-bar-anim"
+              />
+            );
+          })}
+
+          {/* Glowing Blue Zigzag Trend Line + Arrow */}
+          <polyline
+            points="22,126 68,108 112,122 158,86 205,104 252,72 298,94 344,58 390,82 436,42"
+            fill="none"
+            stroke="#3b82f6"
+            strokeWidth="3"
+            strokeLinejoin="round"
+            markerEnd="url(#holoBlueArrow)"
+            filter="url(#holoGlow)"
+          />
+
+          {/* Faint Secondary Upper Trend Line */}
+          <polyline
+            points="28,95 92,78 152,92 214,56 276,72 338,34 402,52"
+            fill="none"
+            stroke="#94a3b8"
+            strokeOpacity="0.38"
+            strokeWidth="1.5"
+          />
+
+          {/* Giant Dotted Neon-Green Upward Growth Ribbon Arrow */}
+          <path
+            d="M448,166 L488,104 L548,118 L644,32 L620,24 L708,10 L692,68 L668,54 L562,146 L502,132 L478,168 Z"
+            fill="url(#greenDotMatrix)"
+            stroke="#22c55e"
+            strokeOpacity="0.55"
+            strokeWidth="1.2"
+            filter="url(#holoGlow)"
+          />
+
+          {/* Floating Candlesticks */}
+          {[
+            { x: 492, y: 66, h: 24, c: "#22c55e" },
+            { x: 526, y: 78, h: 18, c: "#ef4444" },
+            { x: 560, y: 54, h: 28, c: "#22c55e" },
+            { x: 604, y: 64, h: 16, c: "#ef4444" },
+            { x: 646, y: 38, h: 22, c: "#22c55e" },
+          ].map((cs, i) => (
+            <g key={i} filter="url(#holoGlow)">
+              <line x1={cs.x + 3} y1={cs.y - 8} x2={cs.x + 3} y2={cs.y + cs.h + 8} stroke={cs.c} strokeWidth="1.4" />
+              <rect x={cs.x} y={cs.y} width="6" height={cs.h} rx="1" fill={cs.c} />
+            </g>
+          ))}
+
+          {/* Floating Numeric Telemetry Labels */}
+          <text x="456" y="48" fill="#86efac" fontSize="10" fontFamily="monospace">
+            {`+${growthStats.pct}%`}
+          </text>
+          <text x="530" y="34" fill="#e2e8f0" fontSize="10" fontFamily="monospace">
+            {`${latestApy}.00% APY`}
+          </text>
+          <text x="394" y="152" fill="#93c5fd" fontSize="10" fontFamily="monospace">
+            {`$${totalFinanced.toLocaleString()}`}
+          </text>
+        </svg>
+
+        <div className="holo-telemetry">
+          <div>CARDANO PREPROD · AIKEN V3</div>
+          <div>ESCROW TVL: ${totalFinanced.toLocaleString()}</div>
+          <div>YIELD: ~{latestApy}% APY</div>
+        </div>
+      </div>
+
       {/* Main 4-column Market Pulse Grid */}
       <div className="pulse-grid">
         {/* a. Weekly Funding Volume Bar Chart */}
