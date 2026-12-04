@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { CalloutScreenPos, CameraPreset, SceneTheme, ThreeEnvironment } from "./components/ThreeEnvironment";
 import { CityMinimap, LiquidityAreaChart, PortfolioDonutChart } from "./components/CockpitWidgets";
+import { MarketPulse } from "./components/MarketPulse";
 import { AuthUser, CorridorInfo, Invoice, LedgerEvent, Summary, UserRole } from "./types";
 import {
   CardanoConfig,
@@ -563,6 +564,15 @@ export function App() {
             {/* TAB 1: COMMAND */}
             {tab === "hub" && (
               <>
+                {/* Full-width 2D Market Pulse Panel under KPI strip */}
+                <MarketPulse
+                  invoices={invoices}
+                  ledger={ledger}
+                  isLiveReal={Boolean(
+                    !demoMode && cardanoConfig?.hasBlockfrost && ledger.some((e) => e.onChain)
+                  )}
+                />
+
                 {/* Interactive 3D Smart Cityscape Viewport */}
                 <section className="city-stage-card">
                   <ThreeEnvironment
