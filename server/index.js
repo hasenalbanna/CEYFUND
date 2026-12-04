@@ -1,0 +1,493 @@
+import express from "express";
+import cors from "cors";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(__dirname, "..");
+const DATA_DIR = path.join(__dirname, "data");
+const DB_PATH = path.join(DATA_DIR, "db.json");
+
+const DISPUTE_WINDOW_MS = 2_592_000_000; // 30 days (matches invoice_escrow.ak)
+const ADA_USD_RATE = 0.72; // demo conversion rate for ADA <-> USD display
+
+const CORRIDORS = {
+  Hamburg: { lat: 53.55, lng: 9.99, riskMod: 2, label: "Hamburg, DE" },
+  Dubai: { lat: 25.2, lng: 55.27, riskMod: 5, label: "Dubai, AE" },
+  London: { lat: 51.5, lng: -0.12, riskMod: 3, label: "London, UK" },
+  Singapore: { lat: 1.35, lng: 103.82, riskMod: 2, label: "Singapore, SG" },
+  Tokyo: { lat: 35.68, lng: 139.76, riskMod: 2, label: "Tokyo, JP" },
+  "New York": { lat: 40.71, lng: -74.0, riskMod: 4, label: "New York, US" },
+};
+
+function hexHash(prefix = "", len = 64) {
+  return prefix + crypto.randomBytes(Math.ceil(len / 2)).toString("hex").slice(0, len);
+}
+
+function pkhFromName(name) {
+  return crypto.createHash("blake2b512").update(name).digest("hex").slice(0, 56);
+}
+
+function computeAiRisk({ buyer, amountUsd, dueDays, corridor, existingInvoices }) {
+  const duplicate = existingInvoices.some(
+    (inv) =>
+      inv.buyer.trim().toLowerCase() === buyer.trim().toLowerCase() &&
+      Number(inv.amountUsd) === Number(amountUsd) &&
+      inv.status !== "Repaid"
+  );
+
+  if (duplicate) {
+    return {
+      score: 96,
+      duplicate: true,
+      grade: "HIGH RISK",
+      factors: [
+        "Duplicate buyer + amount signature detected",
+        `Tenor ${dueDays}d`,
+        "Flagged for manual admin review",
+      ],
+    };
+  }
+
+  const tenorScore = Math.min(35, Math.round(dueDays / 2.6));
+  const amountScore = amountUsd > 25000 ? 18 : amountUsd > 10000 ? 11 : 5;
+  const corridorScore = CORRIDORS[corridor]?.riskMod ?? 6;
+  const baseScore = 10;
+  const score = Math.min(89, baseScore + tenorScore + amountScore + corridorScore);
+
+  const grade = score < 35 ? "LOW" : score < 60 ? "MODERATE" : "ELEVATED";
+  return {
+    score,
+    duplicate: false,
+    grade,
+    factors: [
+      `Tenor ${dueDays}d (+${tenorScore})`,
+      `Exposure $${Number(amountUsd).toLocaleString()} (+${amountScore})`,
+      `Corridor ${corridor} (+${corridorScore})`,
+    ],
+  };
+}
+
+function discountRate(riskScore) {
+  return Number((2.0 + riskScore / 12).toFixed(2));
+}
+
+function buildAikenDatum(inv) {
+  const deadlineMs = inv.createdAt + inv.dueDays * 86_400_000;
+  return {
+    buyer: pkhFromName(inv.buyer),
+    investor: inv.investorPkh || pkhFromName("CardanoLiquidityPool"),
+    face_value: Math.round((inv.amountUsd / ADA_USD_RATE) * 1_000_000), // lovelace
+    deadline: deadlineMs,
+    dispute_window_ms: DISPUTE_WINDOW_MS,
+  };
+}
+
+function createSeedDb() {
+  const now = Date.now();
+  const seedInvoices = [
+    {
+      id: "INV-001",
+      sme: "Ceylon Tea Exports",
+      buyer: "Hamburg Tea GmbH",
+      corridor: "Hamburg",
+      amountUsd: 12000,
+      dueDays: 60,
+      risk: 24,
+      riskGrade: "LOW",
+      riskFactors: ["Tenor 60d (+23)", "Exposure $12,000 (+11)", "Corridor Hamburg (+2)"],
+      duplicate: false,
+      status: "Funded",
+      policyId: hexHash("", 56),
+      assetName: "CEYFUND_INV_001",
+      zkProof: hexHash("zkp_", 32),
+      investorPkh: pkhFromName("LankaYieldDAO"),
+      createdAt: now - 5 * 86_400_000,
+    },
+    {
+      id: "INV-002",
+      sme: "Lanka Spice Co",
+      buyer: "Dubai Foods LLC",
+      corridor: "Dubai",
+      amountUsd: 8500,
+      dueDays: 45,
+      risk: 38,
+      riskGrade: "MODERATE",
+      riskFactors: ["Tenor 45d (+17)", "Exposure $8,500 (+5)", "Corridor Dubai (+5)"],
+      duplicate: false,
+      status: "Minted",
+      policyId: hexHash("", 56),
+      assetName: "CEYFUND_INV_002",
+      zkProof: hexHash("zkp_", 32),
+      investorPkh: null,
+      createdAt: now - 2 * 86_400_000,
+    },
+    {
+      id: "INV-003",
+      sme: "Galle Textiles",
+      buyer: "UK Retail Ltd",
+      corridor: "London",
+      amountUsd: 15000,
+      dueDays: 90,
+      risk: 52,
+      riskGrade: "MODERATE",
+      riskFactors: ["Tenor 90d (+35)", "Exposure $15,000 (+11)", "Corridor London (+3)"],
+      duplicate: false,
+      status: "Repaid",
+      policyId: hexHash("", 56),
+      assetName: "CEYFUND_INV_003",
+      zkProof: hexHash("zkp_", 32),
+      investorPkh: pkhFromName("EuroCardanoFund"),
+      createdAt: now - 14 * 86_400_000,
+    },
+    {
+      id: "INV-004",
+      sme: "Serendib Rubber Works",
+      buyer: "Straits Mobility SG",
+      corridor: "Singapore",
+      amountUsd: 21500,
+      dueDays: 30,
+      risk: 31,
+      riskGrade: "LOW",
+      riskFactors: ["Tenor 30d (+12)", "Exposure $21,500 (+11)", "Corridor Singapore (+2)"],
+      duplicate: false,
+      status: "Minted",
+      policyId: hexHash("", 56),
+      assetName: "CEYFUND_INV_004",
+      zkProof: hexHash("zkp_", 32),
+      investorPkh: null,
+      createdAt: now - 1 * 86_400_000,
+    },
+    {
+      id: "INV-005",
+      sme: "Kandy Organic Coconut",
+      buyer: "Pacific Trade Tokyo",
+      corridor: "Tokyo",
+      amountUsd: 9400,
+      dueDays: 45,
+      risk: 29,
+      riskGrade: "LOW",
+      riskFactors: ["Tenor 45d (+17)", "Exposure $9,400 (+5)", "Corridor Tokyo (+2)"],
+      duplicate: false,
+      status: "Funded",
+      policyId: hexHash("", 56),
+      assetName: "CEYFUND_INV_005",
+      zkProof: hexHash("zkp_", 32),
+      investorPkh: pkhFromName("ColomboDeFiVault"),
+      createdAt: now - 3 * 86_400_000,
+    },
+  ].map((inv) => ({
+    ...inv,
+    discountPct: discountRate(inv.risk),
+    datum: buildAikenDatum(inv),
+  }));
+
+  const ledger = [
+    {
+      id: "EVT-105",
+      invoiceId: "INV-005",
+      type: "EscrowFunded",
+      summary: "Escrow funded at 4.42% discount (1% to Reserve Pool)",
+      txHash: hexHash("0x", 64),
+      block: 2849120,
+      redeemer: null,
+      zkVerified: true,
+      timestamp: new Date(now - 3600_000).toISOString(),
+    },
+    {
+      id: "EVT-104",
+      invoiceId: "INV-004",
+      type: "TokenMinted",
+      summary: "Invoice NFT minted on Cardano Preprod + Midnight ZK proof",
+      txHash: hexHash("0x", 64),
+      block: 2849088,
+      redeemer: null,
+      zkVerified: true,
+      timestamp: new Date(now - 7200_000).toISOString(),
+    },
+    {
+      id: "EVT-103",
+      invoiceId: "INV-003",
+      type: "RepayExecuted",
+      summary: "Buyer settled invoice — Aiken Repay (constructor 0) released funds",
+      txHash: hexHash("0x", 64),
+      block: 2848901,
+      redeemer: "Repay (Constructor 0)",
+      zkVerified: true,
+      timestamp: new Date(now - 24 * 3600_000).toISOString(),
+    },
+    {
+      id: "EVT-102",
+      invoiceId: "INV-001",
+      type: "EscrowFunded",
+      summary: "Escrow funded at 4.00% discount — SME paid instantly",
+      txHash: hexHash("0x", 64),
+      block: 2848450,
+      redeemer: null,
+      zkVerified: true,
+      timestamp: new Date(now - 48 * 3600_000).toISOString(),
+    },
+    {
+      id: "EVT-101",
+      invoiceId: "INV-002",
+      type: "TokenMinted",
+      summary: "Invoice NFT minted on Cardano Preprod + Midnight ZK proof",
+      txHash: hexHash("0x", 64),
+      block: 2848112,
+      redeemer: null,
+      zkVerified: true,
+      timestamp: new Date(now - 72 * 3600_000).toISOString(),
+    },
+  ];
+
+  return {
+    blockHeight: 2849125,
+    reservePoolUsd: 485.5,
+    invoices: seedInvoices,
+    ledger,
+  };
+}
+
+function loadDb() {
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (!fs.existsSync(DB_PATH)) {
+    const seed = createSeedDb();
+    fs.writeFileSync(DB_PATH, JSON.stringify(seed, null, 2));
+    return seed;
+  }
+  return JSON.parse(fs.readFileSync(DB_PATH, "utf-8"));
+}
+
+function saveDb(db) {
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2));
+}
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+let db = loadDb();
+
+function recordEvent(invoiceId, type, summary, redeemer = null) {
+  db.blockHeight += Math.floor(Math.random() * 4) + 1;
+  const evt = {
+    id: `EVT-${100 + db.ledger.length + 1}`,
+    invoiceId,
+    type,
+    summary,
+    txHash: hexHash("0x", 64),
+    block: db.blockHeight,
+    redeemer,
+    zkVerified: true,
+    timestamp: new Date().toISOString(),
+  };
+  db.ledger.unshift(evt);
+  return evt;
+}
+
+function getSummary(data) {
+  const totalFinancedUsd = data.invoices
+    .filter((i) => i.status === "Funded" || i.status === "Repaid")
+    .reduce((acc, i) => acc + i.amountUsd, 0);
+  const activeEscrowUsd = data.invoices
+    .filter((i) => i.status === "Funded")
+    .reduce((acc, i) => acc + i.amountUsd, 0);
+  const avgRisk = data.invoices.length
+    ? Math.round(data.invoices.reduce((a, i) => a + i.risk, 0) / data.invoices.length)
+    : 0;
+
+  return {
+    totalFinancedUsd,
+    activeEscrowUsd,
+    invoiceCount: data.invoices.length,
+    avgRisk,
+    reservePoolUsd: Number(data.reservePoolUsd.toFixed(2)),
+    blockHeight: data.blockHeight,
+    adaUsdRate: ADA_USD_RATE,
+  };
+}
+
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true, network: "cardano-preprod", validator: "ceyfund/escrow", blockHeight: db.blockHeight });
+});
+
+app.get("/api/invoices", (_req, res) => {
+  res.json({
+    summary: getSummary(db),
+    corridors: CORRIDORS,
+    invoices: db.invoices,
+    ledger: db.ledger.slice(0, 30),
+  });
+});
+
+app.post("/api/invoices", (req, res) => {
+  const { sme, buyer, corridor = "Hamburg", amountUsd, dueDays = 60 } = req.body || {};
+  if (!sme || !buyer || !amountUsd || Number(amountUsd) <= 0) {
+    return res.status(400).json({ error: "sme, buyer, and positive amountUsd are required." });
+  }
+
+  const numAmount = Math.round(Number(amountUsd));
+  const numDays = Math.max(7, Math.min(180, Math.round(Number(dueDays) || 60)));
+  const id = `INV-${String(db.invoices.length + 1).padStart(3, "0")}`;
+
+  const ai = computeAiRisk({
+    buyer,
+    amountUsd: numAmount,
+    dueDays: numDays,
+    corridor,
+    existingInvoices: db.invoices,
+  });
+
+  const invoice = {
+    id,
+    sme: String(sme).trim(),
+    buyer: String(buyer).trim(),
+    corridor: CORRIDORS[corridor] ? corridor : "Hamburg",
+    amountUsd: numAmount,
+    dueDays: numDays,
+    risk: ai.score,
+    riskGrade: ai.grade,
+    riskFactors: ai.factors,
+    duplicate: ai.duplicate,
+    status: "Draft",
+    discountPct: discountRate(ai.score),
+    policyId: null,
+    assetName: `CEYFUND_${id.replace("-", "_")}`,
+    zkProof: hexHash("zkp_", 32),
+    investorPkh: null,
+    createdAt: Date.now(),
+  };
+  invoice.datum = buildAikenDatum(invoice);
+
+  db.invoices.push(invoice);
+  const event = recordEvent(
+    id,
+    ai.duplicate ? "DuplicateFlagged" : "AiRiskScored",
+    ai.duplicate
+      ? `AI flagged duplicate buyer/amount signature (Risk ${ai.score}/99)`
+      : `Invoice submitted & AI scored ${ai.score}/99 (${ai.grade})`
+  );
+  saveDb(db);
+
+  res.status(201).json({ invoice, event, summary: getSummary(db) });
+});
+
+app.post("/api/invoices/:id/mint", (req, res) => {
+  const inv = db.invoices.find((i) => i.id === req.params.id);
+  if (!inv) return res.status(404).json({ error: "Invoice not found" });
+  if (inv.status !== "Draft") {
+    return res.status(400).json({ error: `Cannot mint invoice in status ${inv.status}` });
+  }
+
+  inv.status = "Minted";
+  inv.policyId = hexHash("", 56);
+  inv.zkProof = hexHash("zkp_", 32);
+  inv.duplicate = false;
+  inv.datum = buildAikenDatum(inv);
+
+  const event = recordEvent(
+    inv.id,
+    "TokenMinted",
+    `Minted CIP-25/68 Invoice NFT (${inv.assetName}) + Midnight ZK commitment`
+  );
+  saveDb(db);
+
+  res.json({ invoice: inv, event, summary: getSummary(db) });
+});
+
+app.post("/api/invoices/:id/fund", (req, res) => {
+  const inv = db.invoices.find((i) => i.id === req.params.id);
+  if (!inv) return res.status(404).json({ error: "Invoice not found" });
+  if (inv.status !== "Minted") {
+    return res.status(400).json({ error: `Cannot fund invoice in status ${inv.status}` });
+  }
+
+  const investorName = req.body?.investor || "ConnectedLaceInvestor";
+  const reserveFee = Number((inv.amountUsd * 0.01).toFixed(2));
+  db.reservePoolUsd += reserveFee;
+
+  inv.status = "Funded";
+  inv.investorPkh = pkhFromName(investorName);
+  inv.datum = buildAikenDatum(inv);
+
+  const advanceUsd = Math.round(inv.amountUsd * (1 - inv.discountPct / 100));
+  const event = recordEvent(
+    inv.id,
+    "EscrowFunded",
+    `Funded $${advanceUsd.toLocaleString()} (${inv.discountPct}% discount); $${reserveFee} added to Reserve Pool`
+  );
+  saveDb(db);
+
+  res.json({ invoice: inv, event, summary: getSummary(db) });
+});
+
+app.post("/api/invoices/:id/pay", (req, res) => {
+  const inv = db.invoices.find((i) => i.id === req.params.id);
+  if (!inv) return res.status(404).json({ error: "Invoice not found" });
+  if (inv.status !== "Funded") {
+    return res.status(400).json({ error: `Cannot repay invoice in status ${inv.status}` });
+  }
+
+  inv.status = "Repaid";
+  const event = recordEvent(
+    inv.id,
+    "RepayExecuted",
+    `Buyer settled $${inv.amountUsd.toLocaleString()} — Aiken Repay released ${inv.datum.face_value.toLocaleString()} lovelace to investor`,
+    "Repay (Constructor 0)"
+  );
+  saveDb(db);
+
+  res.json({ invoice: inv, event, summary: getSummary(db) });
+});
+
+app.post("/api/invoices/:id/refund", (req, res) => {
+  const inv = db.invoices.find((i) => i.id === req.params.id);
+  if (!inv) return res.status(404).json({ error: "Invoice not found" });
+  if (inv.status !== "Funded") {
+    return res.status(400).json({ error: `Refund only applies to Funded escrow` });
+  }
+
+  inv.status = "Refunded";
+  const event = recordEvent(
+    inv.id,
+    "RefundExecuted",
+    `Dispute window elapsed — Aiken Refund (Constructor 1) returned funds to buyer`,
+    "Refund (Constructor 1)"
+  );
+  saveDb(db);
+
+  res.json({ invoice: inv, event, summary: getSummary(db) });
+});
+
+app.get("/api/contract", (_req, res) => {
+  try {
+    const aikenCode = fs.readFileSync(path.join(ROOT_DIR, "invoice_escrow.ak"), "utf-8");
+    const aikenToml = fs.readFileSync(path.join(ROOT_DIR, "aiken.toml"), "utf-8");
+    res.json({ aikenCode, aikenToml });
+  } catch (err) {
+    res.status(500).json({ error: "Could not read Aiken contract files" });
+  }
+});
+
+app.post("/api/reset", (_req, res) => {
+  db = createSeedDb();
+  saveDb(db);
+  res.json({ ok: true, summary: getSummary(db), invoices: db.invoices, ledger: db.ledger });
+});
+
+// Serve built frontend in production if dist/ exists
+const distDir = path.join(ROOT_DIR, "dist");
+if (fs.existsSync(distDir)) {
+  app.use(express.static(distDir));
+  app.get("*", (_req, res) => {
+    res.sendFile(path.join(distDir, "index.html"));
+  });
+}
+
+const PORT = process.env.PORT || 3001;
+app.listen(PORT, () => {
+  console.log(`CeyFund API running on http://localhost:${PORT}`);
+});

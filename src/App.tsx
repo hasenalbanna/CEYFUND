@@ -1,0 +1,617 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  Box,
+  CheckCircle2,
+  Code2,
+  Coins,
+  Eye,
+  EyeOff,
+  FileText,
+  Globe2,
+  Layers,
+  Lock,
+  Pause,
+  Play,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Wallet,
+} from "lucide-react";
+import { CameraPreset, ThreeEnvironment } from "./components/ThreeEnvironment";
+import { CorridorInfo, Invoice, LedgerEvent, Summary } from "./types";
+
+type TabId = "hub" | "sme" | "investor" | "ledger" | "contract";
+
+const TABS: { id: TabId; label: string; icon: React.ReactNode }[] = [
+  { id: "hub", label: "3D Command", icon: <Globe2 size={14} /> },
+  { id: "sme", label: "SME Portal", icon: <FileText size={14} /> },
+  { id: "investor", label: "Investor Pool", icon: <Coins size={14} /> },
+  { id: "ledger", label: "Chain Ledger", icon: <Activity size={14} /> },
+  { id: "contract", label: "Aiken Contract", icon: <Code2 size={14} /> },
+];
+
+const money = (n: number) => `$${Math.round(n).toLocaleString()}`;
+
+export function App() {
+  const [tab, setTab] = useState<TabId>("hub");
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [ledger, setLedger] = useState<LedgerEvent[]>([]);
+  const [summary, setSummary] = useState<Summary | null>(null);
+  const [corridors, setCorridors] = useState<Record<string, CorridorInfo>>({});
+  const [selectedId, setSelectedId] = useState<string | null>("INV-001");
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>("overview");
+  const [autoRotate, setAutoRotate] = useState(true);
+  const [panelHidden, setPanelHidden] = useState(false);
+  const [pulseCount, setPulseCount] = useState(0);
+  const [toast, setToast] = useState<string | null>(null);
+  const [walletAddr, setWalletAddr] = useState<string | null>(null);
+  const [contractFiles, setContractFiles] = useState<{ aikenCode: string; aikenToml: string } | null>(null);
+
+  // SME Form state
+  const [sme, setSme] = useState("");
+  const [buyer, setBuyer] = useState("");
+  const [corridor, setCorridor] = useState("Hamburg");
+  const [amountUsd, setAmountUsd] = useState("14500");
+  const [dueDays, setDueDays] = useState("60");
+  const [busy, setBusy] = useState(false);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 4200);
+  }, []);
+
+  const fetchAll = useCallback(async () => {
+    try {
+      const res = await fetch("/api/invoices");
+      const data = await res.json();
+      setInvoices(data.invoices || []);
+      setLedger(data.ledger || []);
+      setSummary(data.summary || null);
+      setCorridors(data.corridors || {});
+    } catch {
+      showToast("Backend API unreachable — start server on port 3001");
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    fetchAll();
+    fetch("/api/contract")
+      .then((r) => r.json())
+      .then((d) => setContractFiles(d))
+      .catch(() => {});
+  }, [fetchAll]);
+
+  const selectedInvoice = useMemo(
+    () => invoices.find((i) => i.id === selectedId) || invoices[0] || null,
+    [invoices, selectedId]
+  );
+
+  const connectWallet = async () => {
+    const win = window as unknown as { cardano?: { lace?: { enable: () => Promise<unknown> } } };
+    if (win.cardano?.lace) {
+      try {
+        await win.cardano.lace.enable();
+        setWalletAddr("addr_test1qz...lace_connected");
+        showToast("Connected to Lace CIP-30 Wallet (Preprod)");
+        return;
+      } catch {
+        // Fallback to demo wallet
+      }
+    }
+    setWalletAddr("addr_test1qp9x...ceyfund_demo");
+    showToast("Demo Preprod Wallet connected (Lace CIP-30 ready)");
+  };
+
+  const triggerAction = async (url: string, body?: object, successMsg?: string) => {
+    setBusy(true);
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "Action failed");
+      } else {
+        setPulseCount((c) => c + 1);
+        await fetchAll();
+        if (data.invoice?.id) setSelectedId(data.invoice.id);
+        showToast(successMsg || data.event?.summary || "Transaction confirmed on Cardano Preprod");
+      }
+    } catch {
+      showToast("Network error contacting CeyFund API");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSubmitInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sme.trim() || !buyer.trim()) {
+      showToast("Please enter both SME name and Buyer name");
+      return;
+    }
+    await triggerAction(
+      "/api/invoices",
+      { sme, buyer, corridor, amountUsd: Number(amountUsd), dueDays: Number(dueDays) },
+      "Invoice submitted & AI Risk Engine scored!"
+    );
+    setSme("");
+    setBuyer("");
+  };
+
+  const handleReset = async () => {
+    await triggerAction("/api/reset", {}, "Reset to initial Cardano Preprod demo state");
+  };
+
+  return (
+    <div className="app-shell">
+      {/* Interactive 3D World */}
+      <ThreeEnvironment
+        invoices={invoices}
+        corridors={corridors}
+        selectedId={selectedId}
+        onSelectInvoice={(id) => {
+          setSelectedId(id);
+          setPanelHidden(false);
+        }}
+        cameraPreset={cameraPreset}
+        autoRotate={autoRotate}
+        pulseCount={pulseCount}
+      />
+
+      {/* Top Glass Header */}
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-orb">
+            <Box size={16} color="#fff" />
+          </div>
+          <span>CeyFund</span>
+          <span className="brand-sub">Cardano + Midnight 3D</span>
+        </div>
+
+        <nav className="nav-pills">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              className={`nav-pill ${tab === t.id ? "active" : ""}`}
+              onClick={() => {
+                setTab(t.id);
+                setPanelHidden(false);
+              }}
+            >
+              {t.icon}
+              {t.label}
+            </button>
+          ))}
+        </nav>
+
+        <button className="wallet-btn" onClick={connectWallet}>
+          <Wallet size={14} />
+          {walletAddr ? walletAddr.slice(0, 16) + "…" : "Connect Lace"}
+        </button>
+      </header>
+
+      {/* Top HUD KPI Strip */}
+      <section className="hud-kpis">
+        <div className="kpi-card">
+          <span className="kpi-label">
+            <Coins size={12} /> Total Financed
+          </span>
+          <span className="kpi-val">{summary ? money(summary.totalFinancedUsd) : "$0"}</span>
+          <span className="kpi-sub">
+            {summary ? `${Math.round(summary.totalFinancedUsd / summary.adaUsdRate).toLocaleString()} ADA` : "—"}
+          </span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">
+            <Lock size={12} /> Active Escrow TVL
+          </span>
+          <span className="kpi-val">{summary ? money(summary.activeEscrowUsd) : "$0"}</span>
+          <span className="kpi-sub">Locked in Aiken validator</span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">
+            <ShieldCheck size={12} /> Avg AI Risk
+          </span>
+          <span className="kpi-val">{summary ? `${summary.avgRisk}/99` : "—"}</span>
+          <span className="kpi-sub">Duplicate + tenor model</span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">
+            <Layers size={12} /> Reserve Pool (1%)
+          </span>
+          <span className="kpi-val">{summary ? `$${summary.reservePoolUsd.toFixed(2)}` : "$0"}</span>
+          <span className="kpi-sub">Default protection buffer</span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">
+            <Activity size={12} /> Preprod Block
+          </span>
+          <span className="kpi-val">#{summary ? summary.blockHeight.toLocaleString() : "—"}</span>
+          <span className="kpi-sub">{invoices.length} tokenised invoices</span>
+        </div>
+      </section>
+
+      {/* Bottom-left 3D Camera Controls */}
+      <div className="camera-dock">
+        {(
+          [
+            ["overview", "Overview"],
+            ["colombo", "Colombo Hub"],
+            ["escrow", "Escrow Core"],
+            ["global", "Global Arcs"],
+          ] as [CameraPreset, string][]
+        ).map(([preset, label]) => (
+          <button
+            key={preset}
+            className={`cam-btn ${cameraPreset === preset ? "active" : ""}`}
+            onClick={() => setCameraPreset(preset)}
+          >
+            {label}
+          </button>
+        ))}
+        <button className="cam-btn" onClick={() => setAutoRotate((r) => !r)} title="Toggle globe rotation">
+          {autoRotate ? <Pause size={13} /> : <Play size={13} />}
+          {autoRotate ? "Orbit" : "Paused"}
+        </button>
+        <button className="cam-btn" onClick={() => setPanelHidden((h) => !h)}>
+          {panelHidden ? <Eye size={13} /> : <EyeOff size={13} />}
+          {panelHidden ? "Show HUD" : "Pure 3D"}
+        </button>
+      </div>
+
+      {/* Bottom-right 3D Legend */}
+      <div className="scene-legend">
+        <span>
+          <i className="legend-dot" style={{ background: "#94a3b8" }} /> Draft
+        </span>
+        <span>
+          <i className="legend-dot" style={{ background: "#38bdf8" }} /> Minted
+        </span>
+        <span>
+          <i className="legend-dot" style={{ background: "#f59e0b" }} /> Funded
+        </span>
+        <span>
+          <i className="legend-dot" style={{ background: "#10b981" }} /> Repaid
+        </span>
+      </div>
+
+      {/* Main Floating Workspace Panel */}
+      {!panelHidden && (
+        <aside className={`workspace-panel ${tab === "contract" ? "wide" : ""}`}>
+          <div className="panel-header">
+            <div className="panel-title">
+              <Sparkles size={16} color="#38bdf8" />
+              {TABS.find((t) => t.id === tab)?.label}
+            </div>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button className="btn btn-ghost" onClick={handleReset} title="Reset demo state">
+                <RefreshCw size={13} /> Reset
+              </button>
+            </div>
+          </div>
+
+          <div className="panel-body">
+            {/* TAB 1: 3D COMMAND & INSPECTOR */}
+            {tab === "hub" && (
+              <>
+                {selectedInvoice ? (
+                  <div className="glass-card selected">
+                    <div className="row-between">
+                      <div>
+                        <strong style={{ fontSize: 15 }}>{selectedInvoice.id}</strong> · {selectedInvoice.sme}
+                        <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
+                          Buyer: {selectedInvoice.buyer} ({selectedInvoice.corridor})
+                        </div>
+                      </div>
+                      <span className={`badge badge-${selectedInvoice.status}`}>{selectedInvoice.status}</span>
+                    </div>
+
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(3, 1fr)",
+                        gap: 8,
+                        marginTop: 12,
+                        fontSize: 12,
+                      }}
+                    >
+                      <div>
+                        <div style={{ color: "var(--muted)" }}>Face Value</div>
+                        <strong>{money(selectedInvoice.amountUsd)}</strong>
+                      </div>
+                      <div>
+                        <div style={{ color: "var(--muted)" }}>Tenor / Discount</div>
+                        <strong>
+                          {selectedInvoice.dueDays}d · {selectedInvoice.discountPct}%
+                        </strong>
+                      </div>
+                      <div>
+                        <div style={{ color: "var(--muted)" }}>AI Risk Score</div>
+                        <strong style={{ color: selectedInvoice.risk > 80 ? "var(--danger)" : "var(--emerald)" }}>
+                          {selectedInvoice.risk}/99 ({selectedInvoice.riskGrade})
+                        </strong>
+                      </div>
+                    </div>
+
+                    <div style={{ marginTop: 10, fontSize: 11.5, color: "var(--muted)" }}>
+                      Midnight ZK Proof: <span className="mono">{selectedInvoice.zkProof.slice(0, 22)}…</span>
+                    </div>
+
+                    <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+                      {selectedInvoice.status === "Draft" && (
+                        <button
+                          className="btn btn-primary"
+                          disabled={busy}
+                          onClick={() => triggerAction(`/api/invoices/${selectedInvoice.id}/mint`)}
+                        >
+                          Mint Invoice NFT
+                        </button>
+                      )}
+                      {selectedInvoice.status === "Minted" && (
+                        <button
+                          className="btn btn-gold"
+                          disabled={busy}
+                          onClick={() =>
+                            triggerAction(`/api/invoices/${selectedInvoice.id}/fund`, {
+                              investor: walletAddr || "CardanoInvestor",
+                            })
+                          }
+                        >
+                          Fund Escrow ({money(selectedInvoice.amountUsd * (1 - selectedInvoice.discountPct / 100))})
+                        </button>
+                      )}
+                      {selectedInvoice.status === "Funded" && (
+                        <>
+                          <button
+                            className="btn btn-emerald"
+                            disabled={busy}
+                            onClick={() => triggerAction(`/api/invoices/${selectedInvoice.id}/pay`)}
+                          >
+                            <CheckCircle2 size={14} /> Buyer Repay (Aiken C0)
+                          </button>
+                          <button
+                            className="btn btn-danger"
+                            disabled={busy}
+                            onClick={() => triggerAction(`/api/invoices/${selectedInvoice.id}/refund`)}
+                          >
+                            Dispute Refund (Aiken C1)
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ) : null}
+
+                <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
+                  Click any 3D crystal on the globe or select an export invoice below:
+                </div>
+
+                {invoices.map((inv) => (
+                  <div
+                    key={inv.id}
+                    className={`glass-card ${inv.id === selectedId ? "selected" : ""}`}
+                    style={{ cursor: "pointer" }}
+                    onClick={() => setSelectedId(inv.id)}
+                  >
+                    <div className="row-between">
+                      <div>
+                        <strong>{inv.id}</strong> · {inv.sme}
+                        <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                          {inv.corridor} · {money(inv.amountUsd)} · {inv.dueDays}d · Risk {inv.risk}
+                          {inv.duplicate && " ⚠ Duplicate"}
+                        </div>
+                      </div>
+                      <span className={`badge badge-${inv.status}`}>{inv.status}</span>
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
+
+            {/* TAB 2: SME PORTAL */}
+            {tab === "sme" && (
+              <>
+                <form className="glass-card" onSubmit={handleSubmitInvoice}>
+                  <div style={{ fontWeight: 600, marginBottom: 10, fontSize: 14 }}>
+                    Submit Export Invoice for AI Risk & Tokenisation
+                  </div>
+                  <div className="form-grid">
+                    <div className="field">
+                      <label>Sri Lankan SME Exporter</label>
+                      <input
+                        placeholder="e.g. Ratnapura Gems Ltd"
+                        value={sme}
+                        onChange={(e) => setSme(e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>International Buyer</label>
+                      <input
+                        placeholder="e.g. Zurich Fine Imports"
+                        value={buyer}
+                        onChange={(e) => setBuyer(e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Trade Corridor (3D Arc)</label>
+                      <select value={corridor} onChange={(e) => setCorridor(e.target.value)}>
+                        {Object.keys(corridors).map((c) => (
+                          <option key={c} value={c}>
+                            {corridors[c].label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label>Invoice Amount (USD)</label>
+                      <input
+                        type="number"
+                        min={100}
+                        value={amountUsd}
+                        onChange={(e) => setAmountUsd(e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Payment Tenor (Days)</label>
+                      <input
+                        type="number"
+                        min={7}
+                        max={180}
+                        value={dueDays}
+                        onChange={(e) => setDueDays(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className="row-between" style={{ marginTop: 12 }}>
+                    <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                      Tip: Submitting the same Buyer + Amount twice triggers AI duplicate fraud detection.
+                    </span>
+                    <button type="submit" className="btn btn-primary" disabled={busy}>
+                      Submit & Score Risk
+                    </button>
+                  </div>
+                </form>
+
+                {invoices.map((inv) => (
+                  <div key={inv.id} className="glass-card">
+                    <div className="row-between">
+                      <div>
+                        <strong>{inv.id}</strong> · {inv.sme} → {inv.buyer}
+                        <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
+                          {money(inv.amountUsd)} · {inv.dueDays}d · AI Risk: {inv.risk}/99 ({inv.riskGrade})
+                        </div>
+                        {inv.duplicate && (
+                          <div style={{ fontSize: 11.5, color: "var(--danger)", marginTop: 4, display: "flex", gap: 4, alignItems: "center" }}>
+                            <ShieldAlert size={13} /> Flagged possible duplicate invoice
+                          </div>
+                        )}
+                      </div>
+                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                        <span className={`badge badge-${inv.status}`}>{inv.status}</span>
+                        {inv.status === "Draft" && (
+                          <button
+                            className="btn btn-primary"
+                            disabled={busy}
+                            onClick={() => triggerAction(`/api/invoices/${inv.id}/mint`)}
+                          >
+                            Mint NFT
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
+
+            {/* TAB 3: INVESTOR MARKETPLACE */}
+            {tab === "investor" && (
+              <>
+                <div className="glass-card">
+                  <div style={{ fontSize: 13, color: "var(--muted)" }}>
+                    Fund verified Sri Lankan export invoices into the Aiken Plutus v3 escrow. You pay the discounted
+                    advance today and receive 100% face value on maturity, backed by the 1% Reserve Pool.
+                  </div>
+                </div>
+                {invoices.filter((i) => i.status === "Minted").length === 0 ? (
+                  <div className="glass-card" style={{ color: "var(--muted)", textAlign: "center" }}>
+                    No Minted invoices currently open. Mint a Draft invoice in the SME Portal.
+                  </div>
+                ) : (
+                  invoices
+                    .filter((i) => i.status === "Minted")
+                    .map((inv) => {
+                      const advance = Math.round(inv.amountUsd * (1 - inv.discountPct / 100));
+                      const profit = inv.amountUsd - advance;
+                      const apy = Math.round((inv.discountPct / inv.dueDays) * 365);
+                      return (
+                        <div key={inv.id} className="glass-card">
+                          <div className="row-between">
+                            <div>
+                              <strong>{inv.id}</strong> · {inv.sme}
+                              <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
+                                Buyer: {inv.buyer} ({inv.corridor}) · Maturity {inv.dueDays}d
+                              </div>
+                            </div>
+                            <span className="badge badge-Minted">APY ~{apy}%</span>
+                          </div>
+                          <div className="row-between" style={{ marginTop: 10 }}>
+                            <div style={{ fontSize: 12.5 }}>
+                              Pay <strong>{money(advance)}</strong> → Receive{" "}
+                              <strong style={{ color: "var(--emerald)" }}>{money(inv.amountUsd)}</strong> (+
+                              {money(profit)} yield)
+                            </div>
+                            <button
+                              className="btn btn-gold"
+                              disabled={busy}
+                              onClick={() =>
+                                triggerAction(`/api/invoices/${inv.id}/fund`, {
+                                  investor: walletAddr || "CardanoInvestor",
+                                })
+                              }
+                            >
+                              Fund Escrow
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                )}
+              </>
+            )}
+
+            {/* TAB 4: CHAIN LEDGER */}
+            {tab === "ledger" && (
+              <>
+                {ledger.map((evt) => (
+                  <div key={evt.id} className="glass-card">
+                    <div className="row-between">
+                      <strong>
+                        {evt.invoiceId} · {evt.type}
+                      </strong>
+                      <span style={{ fontSize: 11.5, color: "var(--accent)" }}>Block #{evt.block}</span>
+                    </div>
+                    <div style={{ fontSize: 12.5, marginTop: 4 }}>{evt.summary}</div>
+                    <div className="row-between" style={{ marginTop: 6, fontSize: 11, color: "var(--muted)" }}>
+                      <span className="mono">{evt.txHash.slice(0, 26)}…</span>
+                      <span>{evt.redeemer ? `Redeemer: ${evt.redeemer}` : "Midnight ZK Verified ✓"}</span>
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
+
+            {/* TAB 5: AIKEN SMART CONTRACT & LIVE DATUM */}
+            {tab === "contract" && (
+              <>
+                {selectedInvoice && (
+                  <div className="glass-card">
+                    <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
+                      Live Plutus v3 Inline Datum ({selectedInvoice.id})
+                    </div>
+                    <pre className="code-block">{JSON.stringify(selectedInvoice.datum, null, 2)}</pre>
+                  </div>
+                )}
+                <div className="glass-card">
+                  <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>
+                    invoice_escrow.ak (Aiken Plutus v3 Validator)
+                  </div>
+                  <pre className="code-block">{contractFiles?.aikenCode || "Loading Aiken contract..."}</pre>
+                </div>
+              </>
+            )}
+          </div>
+        </aside>
+      )}
+
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}
+
+export default App;
