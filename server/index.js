@@ -1,14 +1,35 @@
+import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { BlockfrostProvider, serializePlutusScript } from "@meshsdk/core";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, "..");
 const DATA_DIR = path.join(__dirname, "data");
 const DB_PATH = path.join(DATA_DIR, "db.json");
+
+const NETWORK = process.env.NETWORK || "preprod";
+const BLOCKFROST_API_KEY = process.env.BLOCKFROST_API_KEY || "";
+const blockfrost = BLOCKFROST_API_KEY ? new BlockfrostProvider(BLOCKFROST_API_KEY) : null;
+
+let SCRIPT_ADDRESS = null;
+let SCRIPT_HASH = null;
+let COMPILED_CODE = null;
+try {
+  const plutus = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "plutus.json"), "utf-8"));
+  const v = plutus.validators?.find((x) => x.title?.includes("spend"));
+  if (v) {
+    COMPILED_CODE = v.compiledCode;
+    SCRIPT_HASH = v.hash;
+    SCRIPT_ADDRESS = serializePlutusScript({ code: v.compiledCode, version: "V3" }, undefined, 0).address;
+  }
+} catch {
+  // plutus.json not compiled yet
+}
 
 const DISPUTE_WINDOW_MS = 2_592_000_000; // 30 days (matches invoice_escrow.ak)
 const ADA_USD_RATE = 0.72; // demo conversion rate for ADA <-> USD display
@@ -81,7 +102,6 @@ function buildAikenDatum(inv) {
     investor: inv.investorPkh || pkhFromName("CardanoLiquidityPool"),
     face_value: Math.round((inv.amountUsd / ADA_USD_RATE) * 1_000_000), // lovelace
     deadline: deadlineMs,
-    dispute_window_ms: DISPUTE_WINDOW_MS,
   };
 }
 
@@ -331,16 +351,17 @@ app.get("/api/auth/me", (req, res) => {
   res.json({ user });
 });
 
-function recordEvent(invoiceId, type, summary, redeemer = null) {
+function recordEvent(invoiceId, type, summary, redeemer = null, txHash = null, onChain = false) {
   db.blockHeight += Math.floor(Math.random() * 4) + 1;
   const evt = {
     id: `EVT-${100 + db.ledger.length + 1}`,
     invoiceId,
     type,
     summary,
-    txHash: hexHash("0x", 64),
+    txHash: txHash || hexHash("0x", 64),
     block: db.blockHeight,
     redeemer,
+    onChain: Boolean(onChain),
     zkVerified: true,
     timestamp: new Date().toISOString(),
   };
@@ -466,21 +487,49 @@ app.post("/api/invoices/:id/mint", requireAuth, requireRole("SME"), (req, res) =
   }
 
   inv.status = "Minted";
-  inv.policyId = hexHash("", 56);
+  inv.policyId = req.body?.policyId || hexHash("", 56);
+  inv.unit = req.body?.unit || null;
+  inv.smeAddress = req.body?.smeAddress || inv.smeAddress || null;
+  inv.smePkh = req.body?.smePkh || inv.smePkh || null;
+  inv.mintTxHash = req.body?.txHash || null;
   inv.zkProof = hexHash("zkp_", 32);
   inv.datum = buildAikenDatum(inv);
 
+  const isOnChain = Boolean(req.body?.onChain && req.body?.txHash);
   const event = recordEvent(
     inv.id,
     "TokenMinted",
-    `Minted CIP-25/68 Invoice NFT (${inv.assetName}) + Midnight ZK commitment`
+    isOnChain
+      ? `Minted native token (${inv.assetName}) to SME wallet on Cardano ${NETWORK}`
+      : `Simulated CIP-25 Invoice NFT (${inv.assetName})`,
+    null,
+    req.body?.txHash || null,
+    isOnChain
   );
   saveDb(db);
 
   res.json({ invoice: inv, event, summary: getSummary(db) });
 });
 
-app.post("/api/invoices/:id/fund", requireAuth, requireRole("Investor"), (req, res) => {
+// Real Preprod Fund Step A: Investor builds & partial-signs 1-tx atomic swap (advance -> SME, NFT -> Investor)
+app.post("/api/invoices/:id/fund-offer", requireAuth, requireRole("Investor"), (req, res) => {
+  const inv = db.invoices.find((i) => i.id === req.params.id);
+  if (!inv) return res.status(404).json({ error: "Invoice not found" });
+  if (inv.status !== "Minted") {
+    return res.status(400).json({ error: `Cannot create fund offer in status ${inv.status}` });
+  }
+  const { pendingFundTx, investorAddress, investorPkh } = req.body || {};
+  if (!pendingFundTx || !investorAddress) {
+    return res.status(400).json({ error: "pendingFundTx and investorAddress are required." });
+  }
+  inv.pendingFundTx = pendingFundTx;
+  inv.pendingInvestorAddress = investorAddress;
+  inv.pendingInvestorPkh = investorPkh || null;
+  saveDb(db);
+  res.json({ invoice: inv });
+});
+
+app.post("/api/invoices/:id/fund", requireAuth, requireRole("Investor", "SME"), (req, res) => {
   const inv = db.invoices.find((i) => i.id === req.params.id);
   if (!inv) return res.status(404).json({ error: "Invoice not found" });
   if (inv.status !== "Minted") {
@@ -492,21 +541,56 @@ app.post("/api/invoices/:id/fund", requireAuth, requireRole("Investor"), (req, r
   db.reservePoolUsd += reserveFee;
 
   inv.status = "Funded";
-  inv.investorPkh = pkhFromName(investorName);
+  inv.investorPkh = req.body?.investorPkh || inv.pendingInvestorPkh || pkhFromName(investorName);
+  inv.investorAddress = req.body?.investorAddress || inv.pendingInvestorAddress || null;
+  inv.fundTxHash = req.body?.txHash || null;
+  inv.pendingFundTx = null;
   inv.datum = buildAikenDatum(inv);
 
+  const isOnChain = Boolean(req.body?.onChain && req.body?.txHash);
   const advanceUsd = Math.round(inv.amountUsd * (1 - inv.discountPct / 100));
   const event = recordEvent(
     inv.id,
     "EscrowFunded",
-    `Funded $${advanceUsd.toLocaleString()} (${inv.discountPct}% discount); $${reserveFee} added to Reserve Pool`
+    isOnChain
+      ? `Atomic swap on ${NETWORK}: $${advanceUsd.toLocaleString()} sent to SME & NFT moved to Investor`
+      : `Simulated Fund $${advanceUsd.toLocaleString()} (${inv.discountPct}% discount); $${reserveFee} to Reserve Pool`,
+    null,
+    req.body?.txHash || null,
+    isOnChain
   );
   saveDb(db);
 
   res.json({ invoice: inv, event, summary: getSummary(db) });
 });
 
-app.post("/api/invoices/:id/pay", requireAuth, requireRole("Buyer"), (req, res) => {
+// Real Preprod Repay Step A: Buyer locks face_value at Aiken script address with inline Datum
+app.post("/api/invoices/:id/escrow-lock", requireAuth, requireRole("Buyer"), (req, res) => {
+  const inv = db.invoices.find((i) => i.id === req.params.id);
+  if (!inv) return res.status(404).json({ error: "Invoice not found" });
+  if (inv.status !== "Funded") {
+    return res.status(400).json({ error: `Invoice must be Funded before locking repayment at script` });
+  }
+  const { txHash, buyerPkh } = req.body || {};
+  if (!txHash) return res.status(400).json({ error: "txHash is required" });
+
+  inv.escrowTxHash = txHash;
+  if (buyerPkh) {
+    inv.datum.buyer = buyerPkh;
+  }
+  const event = recordEvent(
+    inv.id,
+    "EscrowLocked",
+    `Buyer locked ${inv.datum.face_value.toLocaleString()} lovelace at Aiken script address`,
+    null,
+    txHash,
+    true
+  );
+  saveDb(db);
+  res.json({ invoice: inv, event, summary: getSummary(db) });
+});
+
+app.post("/api/invoices/:id/pay", requireAuth, requireRole("Buyer", "Investor", "Admin"), (req, res) => {
   const inv = db.invoices.find((i) => i.id === req.params.id);
   if (!inv) return res.status(404).json({ error: "Invoice not found" });
   if (inv.status !== "Funded") {
@@ -514,11 +598,17 @@ app.post("/api/invoices/:id/pay", requireAuth, requireRole("Buyer"), (req, res) 
   }
 
   inv.status = "Repaid";
+  inv.repayTxHash = req.body?.txHash || null;
+  const isOnChain = Boolean(req.body?.onChain && req.body?.txHash);
   const event = recordEvent(
     inv.id,
     "RepayExecuted",
-    `Buyer settled $${inv.amountUsd.toLocaleString()} — Aiken Repay released ${inv.datum.face_value.toLocaleString()} lovelace to investor`,
-    "Repay (Constructor 0)"
+    isOnChain
+      ? `On-chain Aiken Repay (Constructor 0) paid ${inv.datum.face_value.toLocaleString()} lovelace to investor`
+      : `Simulated Buyer Repay $${inv.amountUsd.toLocaleString()} — Aiken Repay (Constructor 0)`,
+    "Repay (Constructor 0)",
+    req.body?.txHash || null,
+    isOnChain
   );
   saveDb(db);
 
@@ -533,14 +623,12 @@ app.post("/api/invoices/:id/refund", requireAuth, requireRole("Buyer"), (req, re
   }
 
   // Enforce Aiken invoice_escrow.ak refund_ok(d, signers, valid_from):
-  // 1) Buyer signature must be present
   const buyerSigned = req.body?.buyerSigned === true || req.user.role === "Buyer";
   if (!buyerSigned) {
     return res.status(403).json({ error: "Refund blocked: buyer signature is required." });
   }
 
-  // 2) valid_from > d.deadline + dispute_window (30 days)
-  const unlockAt = inv.datum.deadline + inv.datum.dispute_window_ms;
+  const unlockAt = inv.datum.deadline + DISPUTE_WINDOW_MS;
   const now = Date.now();
   if (now <= unlockAt) {
     const remainingDays = Math.ceil((unlockAt - now) / 86_400_000);
@@ -550,22 +638,77 @@ app.post("/api/invoices/:id/refund", requireAuth, requireRole("Buyer"), (req, re
   }
 
   inv.status = "Refunded";
+  inv.refundTxHash = req.body?.txHash || null;
+  const isOnChain = Boolean(req.body?.onChain && req.body?.txHash);
   const event = recordEvent(
     inv.id,
     "RefundExecuted",
-    `Dispute window elapsed — Aiken Refund (Constructor 1) returned funds to buyer`,
-    "Refund (Constructor 1)"
+    isOnChain
+      ? `On-chain Aiken Refund (Constructor 1) returned funds to buyer`
+      : `Simulated Refund (Constructor 1) after dispute window`,
+    "Refund (Constructor 1)",
+    req.body?.txHash || null,
+    isOnChain
   );
   saveDb(db);
 
   res.json({ invoice: inv, event, summary: getSummary(db) });
 });
 
+app.get("/api/cardano/config", (_req, res) => {
+  res.json({
+    network: NETWORK,
+    hasBlockfrost: Boolean(blockfrost),
+    scriptAddress: SCRIPT_ADDRESS,
+    scriptHash: SCRIPT_HASH,
+    compiledCode: COMPILED_CODE,
+  });
+});
+
+app.get("/api/cardano/utxos/:address", async (req, res) => {
+  if (!blockfrost) {
+    return res.status(503).json({ error: "BLOCKFROST_API_KEY is not configured on the backend." });
+  }
+  try {
+    const utxos = await blockfrost.fetchAddressUTxOs(req.params.address);
+    res.json({ utxos });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "Failed to fetch UTxOs from Blockfrost" });
+  }
+});
+
+app.get("/api/cardano/protocol-params", async (_req, res) => {
+  if (!blockfrost) {
+    return res.status(503).json({ error: "BLOCKFROST_API_KEY is not configured on the backend." });
+  }
+  try {
+    const params = await blockfrost.fetchProtocolParameters();
+    res.json({ params });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "Failed to fetch protocol parameters" });
+  }
+});
+
+app.post("/api/cardano/submit", async (req, res) => {
+  if (!blockfrost) {
+    return res.status(503).json({ error: "BLOCKFROST_API_KEY is not configured on the backend." });
+  }
+  try {
+    const txHash = await blockfrost.submitTx(req.body?.signedTx);
+    res.json({ txHash });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || "Blockfrost transaction submission failed" });
+  }
+});
+
 app.get("/api/contract", (_req, res) => {
   try {
-    const aikenCode = fs.readFileSync(path.join(ROOT_DIR, "invoice_escrow.ak"), "utf-8");
+    const akPath = fs.existsSync(path.join(ROOT_DIR, "validators", "invoice_escrow.ak"))
+      ? path.join(ROOT_DIR, "validators", "invoice_escrow.ak")
+      : path.join(ROOT_DIR, "invoice_escrow.ak");
+    const aikenCode = fs.readFileSync(akPath, "utf-8");
     const aikenToml = fs.readFileSync(path.join(ROOT_DIR, "aiken.toml"), "utf-8");
-    res.json({ aikenCode, aikenToml });
+    res.json({ aikenCode, aikenToml, scriptAddress: SCRIPT_ADDRESS, scriptHash: SCRIPT_HASH });
   } catch (err) {
     res.status(500).json({ error: "Could not read Aiken contract files" });
   }

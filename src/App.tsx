@@ -27,6 +27,17 @@ import {
 import { CalloutScreenPos, CameraPreset, SceneTheme, ThreeEnvironment } from "./components/ThreeEnvironment";
 import { CityMinimap, LiquidityAreaChart, PortfolioDonutChart } from "./components/CockpitWidgets";
 import { AuthUser, CorridorInfo, Invoice, LedgerEvent, Summary, UserRole } from "./types";
+import {
+  CardanoConfig,
+  ConnectedWalletInfo,
+  buildAndPartialSignFund,
+  connectCip30Wallet,
+  cosignAndSubmitFund,
+  lockRepaymentAtEscrow,
+  mintInvoiceOnPreprod,
+  spendEscrowRefund,
+  spendEscrowRepay,
+} from "./lib/cardano";
 
 type TabId = "hub" | "sme" | "investor" | "ledger" | "contract";
 
@@ -54,8 +65,15 @@ export function App() {
   const [panelHidden, setPanelHidden] = useState(false);
   const [pulseCount, setPulseCount] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
-  const [walletAddr, setWalletAddr] = useState<string | null>(null);
-  const [contractFiles, setContractFiles] = useState<{ aikenCode: string; aikenToml: string } | null>(null);
+  const [walletInfo, setWalletInfo] = useState<ConnectedWalletInfo | null>(null);
+  const [demoMode, setDemoMode] = useState<boolean>(true);
+  const [cardanoConfig, setCardanoConfig] = useState<CardanoConfig | null>(null);
+  const [contractFiles, setContractFiles] = useState<{
+    aikenCode: string;
+    aikenToml: string;
+    scriptAddress?: string;
+    scriptHash?: string;
+  } | null>(null);
 
   // Role auth state
   const [authToken, setAuthToken] = useState<string | null>(() => localStorage.getItem("ceyfund_token"));
@@ -95,6 +113,10 @@ export function App() {
     fetch("/api/contract")
       .then((r) => r.json())
       .then((d) => setContractFiles(d))
+      .catch(() => {});
+    fetch("/api/cardano/config")
+      .then((r) => r.json())
+      .then((d) => setCardanoConfig(d))
       .catch(() => {});
     if (authToken) {
       fetch("/api/auth/me", { headers: { Authorization: `Bearer ${authToken}` } })
@@ -149,19 +171,115 @@ export function App() {
   );
 
   const connectWallet = async () => {
-    const win = window as unknown as { cardano?: { lace?: { enable: () => Promise<unknown> } } };
-    if (win.cardano?.lace) {
-      try {
-        await win.cardano.lace.enable();
-        setWalletAddr("addr_test1qz...lace_connected");
-        showToast("Connected to Lace CIP-30 Wallet (Preprod)");
-        return;
-      } catch {
-        // Fallback to demo wallet
-      }
+    try {
+      const info = await connectCip30Wallet("lace");
+      setWalletInfo(info);
+      setDemoMode(false);
+      showToast(`Connected ${info.name}: ${info.tAdaBalance} tADA`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Wallet connection failed";
+      showToast(msg);
     }
-    setWalletAddr("addr_test1qp9x...ceyfund_demo");
-    showToast("Demo Preprod Wallet connected (Lace CIP-30 ready)");
+  };
+
+  const handleMint = async (inv: Invoice) => {
+    if (!demoMode) {
+      if (!walletInfo) return showToast("Connect a CIP-30 wallet (Lace) or switch to Demo Mode.");
+      setBusy(true);
+      try {
+        const res = await mintInvoiceOnPreprod(walletInfo.wallet, inv);
+        await triggerAction(`/api/invoices/${inv.id}/mint`, { ...res, onChain: true });
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : "On-chain Mint failed");
+        setBusy(false);
+      }
+      return;
+    }
+    await triggerAction(`/api/invoices/${inv.id}/mint`, { onChain: false });
+  };
+
+  const handleFundOfferOrSubmit = async (inv: Invoice) => {
+    if (!demoMode) {
+      if (!walletInfo) return showToast("Connect a CIP-30 wallet (Lace) or switch to Demo Mode.");
+      setBusy(true);
+      try {
+        if (authUser?.role === "Investor") {
+          const offer = await buildAndPartialSignFund(walletInfo.wallet, inv);
+          await triggerAction(`/api/invoices/${inv.id}/fund-offer`, offer, "Partial-signed Fund offer saved for SME co-sign");
+        } else if (authUser?.role === "SME" && inv.pendingFundTx) {
+          const { txHash } = await cosignAndSubmitFund(walletInfo.wallet, inv.pendingFundTx);
+          await triggerAction(`/api/invoices/${inv.id}/fund`, { txHash, onChain: true });
+        }
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : "On-chain Fund failed");
+        setBusy(false);
+      }
+      return;
+    }
+    await triggerAction(`/api/invoices/${inv.id}/fund`, {
+      investor: walletInfo?.address || authUser?.name,
+      onChain: false,
+    });
+  };
+
+  const handleLockEscrow = async (inv: Invoice) => {
+    if (!walletInfo || !cardanoConfig?.scriptAddress) {
+      return showToast("Connect CIP-30 wallet and ensure plutus.json scriptAddress is loaded.");
+    }
+    setBusy(true);
+    try {
+      const res = await lockRepaymentAtEscrow(walletInfo.wallet, inv, cardanoConfig.scriptAddress);
+      await triggerAction(`/api/invoices/${inv.id}/escrow-lock`, res);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : "Escrow lock failed");
+      setBusy(false);
+    }
+  };
+
+  const handleRepay = async (inv: Invoice) => {
+    if (!demoMode) {
+      if (!walletInfo || !cardanoConfig?.scriptAddress || !cardanoConfig?.compiledCode) {
+        return showToast("Connect CIP-30 wallet and ensure plutus.json is loaded.");
+      }
+      setBusy(true);
+      try {
+        const { txHash } = await spendEscrowRepay(
+          walletInfo.wallet,
+          inv,
+          cardanoConfig.scriptAddress,
+          cardanoConfig.compiledCode
+        );
+        await triggerAction(`/api/invoices/${inv.id}/pay`, { txHash, onChain: true });
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : "On-chain Repay failed");
+        setBusy(false);
+      }
+      return;
+    }
+    await triggerAction(`/api/invoices/${inv.id}/pay`, { onChain: false });
+  };
+
+  const handleRefund = async (inv: Invoice) => {
+    if (!demoMode) {
+      if (!walletInfo || !cardanoConfig?.scriptAddress || !cardanoConfig?.compiledCode) {
+        return showToast("Connect CIP-30 wallet and ensure plutus.json is loaded.");
+      }
+      setBusy(true);
+      try {
+        const { txHash } = await spendEscrowRefund(
+          walletInfo.wallet,
+          inv,
+          cardanoConfig.scriptAddress,
+          cardanoConfig.compiledCode
+        );
+        await triggerAction(`/api/invoices/${inv.id}/refund`, { buyerSigned: true, txHash, onChain: true });
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : "On-chain Refund failed");
+        setBusy(false);
+      }
+      return;
+    }
+    await triggerAction(`/api/invoices/${inv.id}/refund`, { buyerSigned: true, onChain: false });
   };
 
   const triggerAction = async (url: string, body?: object, successMsg?: string) => {
@@ -290,6 +408,14 @@ export function App() {
           )}
           <button
             className="cam-btn"
+            onClick={() => setDemoMode((d) => !d)}
+            title="Toggle Demo simulation vs Real Cardano Preprod transactions"
+          >
+            {demoMode ? "Mode: Demo" : "Mode: Preprod Live"}
+            {demoMode && <span className="demo-tag">Demo</span>}
+          </button>
+          <button
+            className="cam-btn"
             onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
             title="Switch 3D Cockpit / CityOS Daylight"
           >
@@ -298,8 +424,9 @@ export function App() {
           </button>
           <button className="wallet-btn" onClick={connectWallet}>
             <Wallet size={14} />
-            {walletAddr ? walletAddr.slice(0, 14) + "…" : "Connect Lace"}
-            <span className="demo-tag">Demo</span>
+            {walletInfo
+              ? `${walletInfo.address.slice(0, 10)}… · ${walletInfo.tAdaBalance} tADA`
+              : "Connect Lace"}
           </button>
         </div>
       </header>
@@ -498,39 +625,57 @@ export function App() {
                             ((selectedInvoice.duplicate || selectedInvoice.risk >= 90) &&
                               !selectedInvoice.adminApproved)
                           }
-                          onClick={() => triggerAction(`/api/invoices/${selectedInvoice.id}/mint`)}
+                          onClick={() => handleMint(selectedInvoice)}
                         >
-                          Mint Invoice NFT <span className="demo-tag">Demo</span>
+                          Mint Invoice NFT {demoMode && <span className="demo-tag">Demo</span>}
                         </button>
                       )}
                       {selectedInvoice.status === "Minted" && authUser?.role === "Investor" && (
                         <button
                           className="btn btn-gold"
                           disabled={busy}
-                          onClick={() =>
-                            triggerAction(`/api/invoices/${selectedInvoice.id}/fund`, {
-                              investor: walletAddr || authUser.name,
-                            })
-                          }
+                          onClick={() => handleFundOfferOrSubmit(selectedInvoice)}
                         >
-                          Fund Escrow ({money(selectedInvoice.amountUsd * (1 - selectedInvoice.discountPct / 100))})
+                          {demoMode
+                            ? `Fund Escrow (${money(selectedInvoice.amountUsd * (1 - selectedInvoice.discountPct / 100))})`
+                            : "Build & Partial-Sign Fund"}
+                          {demoMode && <span className="demo-tag">Demo</span>}
                         </button>
                       )}
-                      {selectedInvoice.status === "Funded" && authUser?.role === "Buyer" && (
-                        <>
+                      {selectedInvoice.status === "Minted" &&
+                        !demoMode &&
+                        selectedInvoice.pendingFundTx &&
+                        authUser?.role === "SME" && (
                           <button
                             className="btn btn-emerald"
                             disabled={busy}
-                            onClick={() => triggerAction(`/api/invoices/${selectedInvoice.id}/pay`)}
+                            onClick={() => handleFundOfferOrSubmit(selectedInvoice)}
+                          >
+                            Co-Sign & Submit Fund
+                          </button>
+                        )}
+                      {selectedInvoice.status === "Funded" && authUser?.role === "Buyer" && (
+                        <>
+                          {!demoMode && !selectedInvoice.escrowTxHash && (
+                            <button
+                              className="btn btn-primary"
+                              disabled={busy}
+                              onClick={() => handleLockEscrow(selectedInvoice)}
+                            >
+                              Lock Face Value at Script
+                            </button>
+                          )}
+                          <button
+                            className="btn btn-emerald"
+                            disabled={busy || (!demoMode && !selectedInvoice.escrowTxHash)}
+                            onClick={() => handleRepay(selectedInvoice)}
                           >
                             <CheckCircle2 size={14} /> Buyer Repay (Aiken C0)
                           </button>
                           <button
                             className="btn btn-danger"
-                            disabled={busy}
-                            onClick={() =>
-                              triggerAction(`/api/invoices/${selectedInvoice.id}/refund`, { buyerSigned: true })
-                            }
+                            disabled={busy || (!demoMode && !selectedInvoice.escrowTxHash)}
+                            onClick={() => handleRefund(selectedInvoice)}
                           >
                             Dispute Refund (Aiken C1)
                           </button>
@@ -677,9 +822,18 @@ export function App() {
                             <button
                               className="btn btn-primary"
                               disabled={busy || needsAdmin}
-                              onClick={() => triggerAction(`/api/invoices/${inv.id}/mint`)}
+                              onClick={() => handleMint(inv)}
                             >
-                              Mint NFT
+                              Mint NFT {demoMode && <span className="demo-tag">Demo</span>}
+                            </button>
+                          )}
+                          {inv.status === "Minted" && !demoMode && inv.pendingFundTx && authUser?.role === "SME" && (
+                            <button
+                              className="btn btn-emerald"
+                              disabled={busy}
+                              onClick={() => handleFundOfferOrSubmit(inv)}
+                            >
+                              Co-Sign Fund
                             </button>
                           )}
                         </div>
@@ -731,13 +885,10 @@ export function App() {
                               <button
                                 className="btn btn-gold"
                                 disabled={busy}
-                                onClick={() =>
-                                  triggerAction(`/api/invoices/${inv.id}/fund`, {
-                                    investor: walletAddr || authUser.name,
-                                  })
-                                }
+                                onClick={() => handleFundOfferOrSubmit(inv)}
                               >
-                                Fund Escrow <span className="demo-tag">Demo</span>
+                                {demoMode ? "Fund Escrow" : "Partial-Sign Fund"}{" "}
+                                {demoMode && <span className="demo-tag">Demo</span>}
                               </button>
                             ) : (
                               <button
@@ -762,21 +913,36 @@ export function App() {
             {tab === "ledger" && (
               <>
                 <div className="glass-card row-between" style={{ fontSize: 12 }}>
-                  <span>Simulated Preprod Event Feed</span>
-                  <span className="demo-tag">Demo</span>
+                  <span>Cardano Preprod Event Feed ({cardanoConfig?.hasBlockfrost ? "Blockfrost Ready" : "No Blockfrost Key"})</span>
+                  {demoMode && <span className="demo-tag">Demo</span>}
                 </div>
                 {ledger.map((evt) => (
                   <div key={evt.id} className="glass-card">
                     <div className="row-between">
                       <strong>
                         {evt.invoiceId} · {evt.type}
+                        {!evt.onChain && <span className="demo-tag">Demo</span>}
                       </strong>
-                      <span style={{ fontSize: 11.5, color: "var(--accent)" }}>Block #{evt.block}</span>
+                      <span style={{ fontSize: 11.5, color: "var(--accent)" }}>
+                        {evt.onChain ? "Preprod On-Chain" : `Block #${evt.block}`}
+                      </span>
                     </div>
                     <div style={{ fontSize: 12.5, marginTop: 4 }}>{evt.summary}</div>
                     <div className="row-between" style={{ marginTop: 6, fontSize: 11, color: "var(--muted)" }}>
-                      <span className="mono">{evt.txHash.slice(0, 26)}…</span>
-                      <span>{evt.redeemer ? `Redeemer: ${evt.redeemer}` : "Midnight ZK Verified ✓"}</span>
+                      {evt.onChain ? (
+                        <a
+                          href={`https://preprod.cardanoscan.io/transaction/${evt.txHash}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="mono"
+                          style={{ color: "var(--accent)" }}
+                        >
+                          {evt.txHash.slice(0, 22)}… ↗ CardanoScan
+                        </a>
+                      ) : (
+                        <span className="mono">{evt.txHash.slice(0, 26)}…</span>
+                      )}
+                      <span>{evt.redeemer ? `Redeemer: ${evt.redeemer}` : "ZK Commitment (Demo)"}</span>
                     </div>
                   </div>
                 ))}
@@ -786,6 +952,19 @@ export function App() {
             {/* TAB 5: AIKEN SMART CONTRACT & LIVE DATUM */}
             {tab === "contract" && (
               <>
+                {contractFiles?.scriptAddress && (
+                  <div className="glass-card">
+                    <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>
+                      Compiled Aiken Plutus V3 Preprod Script Address
+                    </div>
+                    <div className="mono" style={{ fontSize: 11.5, wordBreak: "break-all", color: "var(--accent)" }}>
+                      {contractFiles.scriptAddress}
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>
+                      Validator Hash: <span className="mono">{contractFiles.scriptHash}</span>
+                    </div>
+                  </div>
+                )}
                 {selectedInvoice && (
                   <div className="glass-card">
                     <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>

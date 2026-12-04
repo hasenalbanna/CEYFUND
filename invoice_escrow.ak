@@ -32,7 +32,12 @@ pub fn paid_to(outputs: List<Output>, pkh: ByteArray) -> Int {
     0,
     fn(o, acc) {
       when o.address.payment_credential is {
-        VerificationKey(h) if h == pkh -> acc + lovelace_of(o.value)
+        VerificationKey(h) ->
+          if h == pkh {
+            acc + lovelace_of(o.value)
+          } else {
+            acc
+          }
         _ -> acc
       }
     },

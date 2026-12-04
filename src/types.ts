@@ -11,7 +11,6 @@ export interface AikenDatum {
   investor: string;
   face_value: number;
   deadline: number;
-  dispute_window_ms: number;
 }
 
 export interface Invoice {
@@ -29,9 +28,20 @@ export interface Invoice {
   status: InvoiceStatus;
   discountPct: number;
   policyId: string | null;
+  unit?: string | null;
   assetName: string;
-  zkProof: string;
+  smeAddress?: string | null;
+  smePkh?: string | null;
+  investorAddress?: string | null;
   investorPkh: string | null;
+  mintTxHash?: string | null;
+  pendingFundTx?: string | null;
+  pendingInvestorAddress?: string | null;
+  fundTxHash?: string | null;
+  escrowTxHash?: string | null;
+  repayTxHash?: string | null;
+  refundTxHash?: string | null;
+  zkProof: string;
   createdAt: number;
   datum: AikenDatum;
 }
@@ -44,6 +54,7 @@ export interface LedgerEvent {
   txHash: string;
   block: number;
   redeemer: string | null;
+  onChain?: boolean;
   zkVerified: boolean;
   timestamp: string;
 }
