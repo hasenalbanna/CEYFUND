@@ -1,5 +1,6 @@
 import React from "react";
 import { Invoice, InvoiceStatus } from "../types";
+import { getBuildingSlot } from "./ThreeEnvironment";
 
 const STATUS_HEX: Record<InvoiceStatus, string> = {
   Draft: "#94a3b8",
@@ -7,6 +8,48 @@ const STATUS_HEX: Record<InvoiceStatus, string> = {
   Funded: "#f59e0b",
   Repaid: "#10b981",
   Refunded: "#f43f5e",
+};
+
+export const CityMinimap: React.FC<{
+  invoices: Invoice[];
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+}> = ({ invoices, selectedId, onSelect }) => {
+  return (
+    <div className="minimap-card">
+      <div className="minimap-title">Colombo Export District</div>
+      <svg viewBox="-10 -8 20 16" className="minimap-svg">
+        {[-5.3, -1.8, 1.8, 5.3].map((p) => (
+          <React.Fragment key={p}>
+            <line x1="-10" y1={p} x2="10" y2={p} stroke="currentColor" strokeOpacity="0.16" strokeWidth="0.6" />
+            <line x1={p} y1="-8" x2={p} y2="8" stroke="currentColor" strokeOpacity="0.16" strokeWidth="0.6" />
+          </React.Fragment>
+        ))}
+        <circle cx="0" cy="0" r="1.1" fill="#38bdf8" fillOpacity="0.22" stroke="#38bdf8" strokeWidth="0.22" />
+        <circle cx="0" cy="0" r="0.35" fill="#38bdf8" />
+        {invoices.map((inv, idx) => {
+          const slot = getBuildingSlot(idx);
+          const active = inv.id === selectedId;
+          const color = STATUS_HEX[inv.status] || "#38bdf8";
+          return (
+            <g key={inv.id} style={{ cursor: "pointer" }} onClick={() => onSelect(inv.id)}>
+              <rect
+                x={slot.x - slot.w / 2}
+                y={slot.z - slot.d / 2}
+                width={slot.w}
+                height={slot.d}
+                rx="0.2"
+                fill={color}
+                fillOpacity={active ? 0.95 : 0.5}
+                stroke={active ? "#ffffff" : color}
+                strokeWidth={active ? 0.35 : 0.15}
+              />
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
 };
 
 export const LiquidityAreaChart: React.FC<{ invoices: Invoice[]; isLivePreprod?: boolean }> = ({

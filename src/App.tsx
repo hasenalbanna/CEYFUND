@@ -12,13 +12,18 @@ import {
   Lock,
   LogIn,
   LogOut,
+  Moon,
+  Pause,
+  Play,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Sun,
   Wallet,
   UserCheck,
 } from "lucide-react";
-import { LiquidityAreaChart, PortfolioDonutChart } from "./components/CockpitWidgets";
+import { CalloutScreenPos, CameraPreset, SceneTheme, ThreeEnvironment } from "./components/ThreeEnvironment";
+import { CityMinimap, LiquidityAreaChart, PortfolioDonutChart } from "./components/CockpitWidgets";
 import { AuthUser, CorridorInfo, Invoice, LedgerEvent, Summary, UserRole } from "./types";
 import {
   CardanoConfig,
@@ -53,6 +58,11 @@ export function App() {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [corridors, setCorridors] = useState<Record<string, CorridorInfo>>({});
   const [selectedId, setSelectedId] = useState<string | null>("INV-001");
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>("overview");
+  const [autoRotate, setAutoRotate] = useState(true);
+  const [sceneTheme, setSceneTheme] = useState<SceneTheme>("dark");
+  const [calloutPos, setCalloutPos] = useState<CalloutScreenPos>({ x: 0, y: 0, visible: false });
+  const [pulseCount, setPulseCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -196,6 +206,7 @@ export function App() {
       if (!res.ok) {
         showToast(data.error || "Action failed");
       } else {
+        setPulseCount((c) => c + 1);
         await fetchAll();
         if (data.invoice?.id) setSelectedId(data.invoice.id);
         showToast(successMsg || data.event?.summary || "Action confirmed");
@@ -552,6 +563,75 @@ export function App() {
             {/* TAB 1: COMMAND */}
             {tab === "hub" && (
               <>
+                {/* Interactive 3D Smart Cityscape Viewport */}
+                <section className="city-stage-card">
+                  <ThreeEnvironment
+                    invoices={invoices}
+                    selectedId={selectedId}
+                    onSelectInvoice={(id) => setSelectedId(id)}
+                    onCalloutMove={setCalloutPos}
+                    cameraPreset={cameraPreset}
+                    autoRotate={autoRotate}
+                    pulseCount={pulseCount}
+                    theme={sceneTheme}
+                  />
+                  <CityMinimap
+                    invoices={invoices}
+                    selectedId={selectedId}
+                    onSelect={(id) => setSelectedId(id)}
+                  />
+                  {selectedInvoice && calloutPos.visible && (
+                    <div
+                      className="building-callout"
+                      style={{ left: `${calloutPos.x}px`, top: `${calloutPos.y}px` }}
+                    >
+                      <div className="row-between" style={{ marginBottom: 3 }}>
+                        <strong>{selectedInvoice.id}</strong>
+                        <span className={`badge badge-${selectedInvoice.status}`}>{selectedInvoice.status}</span>
+                      </div>
+                      <div style={{ fontWeight: 600 }}>{selectedInvoice.sme}</div>
+                      <div style={{ color: "var(--muted)", fontSize: 10.5, marginTop: 2 }}>
+                        {money(selectedInvoice.amountUsd)} · Risk {selectedInvoice.risk}/99
+                      </div>
+                    </div>
+                  )}
+                  <div className="camera-dock-inline">
+                    {(
+                      [
+                        ["overview", "District"],
+                        ["colombo", "Towers"],
+                        ["escrow", "Vault Core"],
+                        ["global", "Aerial"],
+                      ] as [CameraPreset, string][]
+                    ).map(([preset, label]) => (
+                      <button
+                        key={preset}
+                        className={`cam-btn ${cameraPreset === preset ? "active" : ""}`}
+                        onClick={() => setCameraPreset(preset)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                    <button className="cam-btn" onClick={() => setAutoRotate((r) => !r)}>
+                      {autoRotate ? <Pause size={12} /> : <Play size={12} />}
+                      {autoRotate ? "Orbit" : "Paused"}
+                    </button>
+                    <button
+                      className="cam-btn"
+                      onClick={() => setSceneTheme((t) => (t === "dark" ? "light" : "dark"))}
+                    >
+                      {sceneTheme === "dark" ? <Sun size={12} /> : <Moon size={12} />}
+                      {sceneTheme === "dark" ? "CityOS Light" : "Cockpit Dark"}
+                    </button>
+                  </div>
+                  <div className="scene-legend-inline">
+                    <span><i className="legend-dot" style={{ background: "#94a3b8" }} /> Draft</span>
+                    <span><i className="legend-dot" style={{ background: "#38bdf8" }} /> Minted</span>
+                    <span><i className="legend-dot" style={{ background: "#f59e0b" }} /> Funded</span>
+                    <span><i className="legend-dot" style={{ background: "#10b981" }} /> Repaid</span>
+                  </div>
+                </section>
+
                 <div className="charts-grid">
                   <LiquidityAreaChart
                     invoices={invoices}
