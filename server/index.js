@@ -173,8 +173,9 @@ function createSeedDb() {
       riskGrade: "LOW",
       riskFactors: ["Tenor 30d (+12)", "Exposure $21,500 (+11)", "Corridor Singapore (+2)"],
       duplicate: false,
-      status: "Minted",
-      policyId: hexHash("", 56),
+      adminApproved: true,
+      status: "Draft",
+      policyId: null,
       assetName: "CEYFUND_INV_004",
       zkProof: hexHash("zkp_", 32),
       investorPkh: null,
@@ -762,6 +763,15 @@ app.get("/api/contract", (_req, res) => {
   } catch (err) {
     res.status(500).json({ error: "Could not read Aiken contract files" });
   }
+});
+
+app.post("/api/seed", (_req, res) => {
+  if (db.invoices.length > 0) {
+    return res.status(400).json({ error: "Demo data already loaded." });
+  }
+  db = createSeedDb();
+  saveDb(db);
+  res.json({ ok: true, summary: getSummary(db), invoices: db.invoices, ledger: db.ledger });
 });
 
 app.post("/api/reset", requireAuth, requireRole("Admin"), (_req, res) => {

@@ -57,7 +57,10 @@ export const CityMinimap: React.FC<{
   );
 };
 
-export const LiquidityAreaChart: React.FC<{ invoices: Invoice[] }> = ({ invoices }) => {
+export const LiquidityAreaChart: React.FC<{ invoices: Invoice[]; isLivePreprod?: boolean }> = ({
+  invoices,
+  isLivePreprod = false,
+}) => {
   const points = invoices.map((inv, i) => ({
     label: inv.id.replace("INV-", "#"),
     val: inv.amountUsd,
@@ -78,7 +81,10 @@ export const LiquidityAreaChart: React.FC<{ invoices: Invoice[] }> = ({ invoices
     <div className="glass-card">
       <div className="row-between" style={{ marginBottom: 6 }}>
         <span style={{ fontSize: 12, fontWeight: 600 }}>Liquidity & Invoice Volume</span>
-        <span style={{ fontSize: 11, color: "var(--accent)" }}>Live Cardano Feed</span>
+        <span style={{ fontSize: 11, color: "var(--accent)" }}>
+          {isLivePreprod ? "Live Cardano Feed" : "Demo data"}
+          {!isLivePreprod && <span className="demo-tag">Demo</span>}
+        </span>
       </div>
       <svg viewBox="0 0 240 82" style={{ width: "100%", height: 82 }}>
         <defs>

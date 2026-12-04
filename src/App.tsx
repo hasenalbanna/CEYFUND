@@ -333,6 +333,25 @@ export function App() {
     await triggerAction("/api/reset", {}, "Reset to initial Cardano Preprod demo state");
   };
 
+  const handleLoadDemoData = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/seed", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "Could not load demo data");
+      } else {
+        await fetchAll();
+        setSelectedId("INV-001");
+        showToast("Loaded 5 seeded demo invoices");
+      }
+    } catch {
+      showToast("Network error loading demo data");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="app-shell" data-theme={theme}>
       {/* Interactive 3D Smart Cityscape */}
@@ -465,9 +484,13 @@ export function App() {
         </div>
         <div className="kpi-card">
           <span className="kpi-label">
-            <Activity size={12} /> Preprod Block
+            <Activity size={12} /> Preprod block
           </span>
-          <span className="kpi-val">#{summary ? summary.blockHeight.toLocaleString() : "—"}</span>
+          <span className="kpi-val" style={{ fontSize: cardanoConfig?.hasBlockfrost ? 20 : 15 }}>
+            {cardanoConfig?.hasBlockfrost && summary
+              ? `#${summary.blockHeight.toLocaleString()}`
+              : "not connected"}
+          </span>
           <span className="kpi-sub">{invoices.length} tokenised invoices</span>
         </div>
       </section>
@@ -552,9 +575,23 @@ export function App() {
             {/* TAB 1: 3D COMMAND & INSPECTOR */}
             {tab === "hub" && (
               <>
-                <LiquidityAreaChart invoices={invoices} />
+                <LiquidityAreaChart
+                  invoices={invoices}
+                  isLivePreprod={Boolean(!demoMode && cardanoConfig?.hasBlockfrost)}
+                />
                 <PortfolioDonutChart invoices={invoices} />
-                {selectedInvoice ? (
+                {invoices.length === 0 ? (
+                  <div className="glass-card" style={{ textAlign: "center", padding: 18 }}>
+                    <div style={{ fontWeight: 600, marginBottom: 6 }}>No invoices loaded yet</div>
+                    <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 12 }}>
+                      Load the 5 seeded Sri Lankan export invoices to populate the 3D district, or sign in as SME to
+                      create one.
+                    </div>
+                    <button className="btn btn-primary" disabled={busy} onClick={handleLoadDemoData}>
+                      Load demo data
+                    </button>
+                  </div>
+                ) : selectedInvoice ? (
                   <div className="glass-card selected">
                     <div className="row-between">
                       <div>
@@ -691,7 +728,7 @@ export function App() {
                 ) : null}
 
                 <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
-                  Click any 3D crystal on the globe or select an export invoice below:
+                  Click any 3D building in the district or select an export invoice below:
                 </div>
 
                 {invoices.map((inv) => (
